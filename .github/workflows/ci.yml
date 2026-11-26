@@ -1,8 +1,8 @@
-# CapsuleTODO CI（V0.2.0.0 后起草，随下版本入库生效）
-# 门禁云端化：本地七项门禁（fmt/clippy/test/doc/vue-tsc/build）推送到 GitHub 自动跑，
+# CapsuleTODO CI（V0.2.0.1 起生效；V0.2.3.38 补 .gitattributes 防 CRLF）
+# 门禁云端化：本地门禁（fmt/clippy/test/doc/前端测试/build/diag/prettier）推送到 GitHub 自动跑，
 # 红了立即暴露回归；README 挂动态徽章为信任信号。
-# 跑在 windows-latest——托盘/热键/吸附等 cfg(windows) 模块的测试只有 Windows 跑得全
-#（macOS/Linux 适配启动后再扩矩阵 runner）。
+# gate 跑 windows-latest——托盘/热键/吸附等 cfg(windows) 模块的测试只有 Windows 跑得全；
+# linux-check 跑 ubuntu-latest——覆盖 Linux cfg 分支、系统依赖与 clippy 死代码检查。
 name: CI
 
 on:

@@ -72,4 +72,4 @@ import chimeUrl from "../assets/house_alarm-clock_loud.mp3";
 
 ## 5. 与其他项目对比
 
-（暂无——候选对照点：CapsulePulse 的 Tauri 2 工程结构、严格抛错 + thiserror 错误模式、容错白名单实践、DWM 焦点联动玻璃配方；本项目与 CapsulePulse 同为单 crate 非 workspace，版本管理方式同源，落地后可在此建立对照表）
+（历史占位）与 CapsulePulse 的同源关系、技术栈对照见 `CapsuleTODO_plan.md` §9 与 `AGENTS.md`；2026-10 起另有外部参考仓库 **Atrium Desktop**（C++20 + Win32 + D3D11 + DirectComposition 的 Windows 桌面外壳，仅本地 `.reference/atrium-desktop` 研究、不入库），正式对比结论暂不落本文。

@@ -1,7 +1,7 @@
 # CapsuleTODO — 项目计划书
 
 > 玻璃质感的桌面 Todo 看板：固定在桌面、以玻璃为基底，只呈现 Todo 清单供用户勾选。Tauri 2 + Rust，技术栈沿 CapsulePulse。
-> 文档状态：2026-09-17 二期收口回写（§6 二期勾结）；三期仍仅记录、不细化。
+> 文档状态：2026-11-27 按 V0.2.3 现状回写（一期 / 二期已收口；三期 AI 暂缓仅记录；PL028 与多语言化见 `z.plan.md` §二）。
 
 ## 1. 项目概述
 
@@ -9,8 +9,8 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 
 - **核心交互**：玻璃板上的 Todo 清单，随手查看随手勾选（一期全量目标）
 - **固定桌面**：常驻桌面一隅，不占注意力、随用随走
-- **玻璃基底**：沿系列玻璃材质（平时透明常驻、聚焦真磨砂），深浅色自适应
-- **分期演进**：二期临时剪贴板（气泡 + 白板）、三期 AI 规范内容——均仅记录待细化
+- **玻璃基底**：沿系列玻璃材质（常态透明、板开且聚焦时按需真磨砂），深浅色自适应
+- **分期演进**：一期清单闭环、二期临时剪贴板（气泡 + 白板）均已收口；三期 AI 规范内容暂缓、仅记录待细化
 
 系列定位：CapsuleRetro（包装游戏）→ CapsulePlan（落定计划）→ CapsulePulse（记录时间）→ **CapsuleTODO（桌面清单）**。
 
@@ -23,21 +23,26 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 
 ### 2.1 Todo 数据模型与勾选状态（定案）
 
-- `TodoItem { id, text, done, created_at, done_at, has_note }`：文本非空且后端 ≤24 字符（UI 输入上限 12，越界严格拒绝）；操作 = 添加/勾选/删除/改名/详情笔记
-- 勾选后：条目折叠进"已完成"折叠区（默认收起 + "已完成 N" 计数徽章）并呈现**删除线**变淡；排序 = 未完成在前按 `sort_order`（拖拽可调），已完成在后
-- 删除不做确认框（一期定案 KISS：条目价值低、误删可承受，使用中觉得误删风险高再翻案）
+- `TodoItem { id, text, done, created_at, done_at, has_note }`：文本非空且后端 ≤24 字符（UI 输入上限 12，越界严格拒绝）；操作 = 添加 / 勾选 / 删除 / 改名 / 详情图文笔记
+- 详情 = 有序块序列（一段一行一块 + 图块混排，`note_blocks`）：文本块禁换行、至少保留一个文本块、单条 ≤10,000 字符 / 100 块；图块支持粘贴、拖拽调序、软删除撤销与引用计数落盘
+- 勾选后：条目进入归档板（删除线变淡，按完成时间排序）；归档条目保留 7 天后自动删除（PATCH001，不可恢复）；排序 = 未完成在前按 `sort_order`（拖拽可调）
+- 删除：条目删除钮二态确认（点两次）后删除；归档自动回收不做二次确认
 
 ### 2.2 存储（定案）
 
-- rusqlite（SQLite bundled）落 `data/todo.db`（双落址：dev=项目根、release=exe 同级）；当前四表 `todos` / `bubbles` / `whiteboard` / `note_blocks`（todos 含 created_at/done_at/sort_order；详情笔记按行落 note_blocks）
-- **操作即落库，单一事实源 = db**，重启恢复；首启无文件 = 建表正常态，库损坏/SQL 错误严格报错启动失败（不进容错白名单）
+- rusqlite（SQLite bundled）落 `data/todo.db`（双落址：dev=项目根、release=exe 同级）；四表 `todos` / `bubbles` / `whiteboard` / `note_blocks`；`todos` 含 created_at/done_at/sort_order，`note_blocks` 为详情块（kind=text/image、sort_order、source_url 远端占位、deleted_at 软删除、image_hash/image_file）
+- 图片载荷落 `data/images/`（气泡 `bubble_*`、截图 `snap_*`、详情图块 `note_*` 子文件夹）：库内只存相对路径，同内容按 hash 复用，引用归零才删文件，启动 / 关板清扫孤儿
+- **操作即落库，单一事实源 = db**，重启恢复；首启无文件 = 建表正常态，库损坏 / SQL 错误严格报错启动失败（不进容错白名单）；详情写路径有防抖 + 关板 flush + 600ms 兜底
 
 ### 2.3 窗口与常驻（定案）
 
 - 300×400 **固定尺寸**（resizable false）、无边框透明、**置顶可设置（默认关，V0.2.0.0 用户定案）**
+- **贴边吸附**可设置（默认关，PL017 / FIX020.2）：按显示器**工作区**（排除任务栏）计算四边吸附落位
 - **全屏让位**：前台应用全屏覆盖板子所在显示器时摘除置顶（被盖住），退出全屏恢复置顶——Rust 侧 1s 轮询判定 + 动态摘挂（extern user32 直连，零新依赖）
 - **位置记忆**：窗口销毁/退出时保存 x/y 落 `configs/config.json`，启动恢复；越界兜底回默认位（主屏右上距边 40px）
-- **主窗 skipTaskbar + 托盘常驻**（PL018 改定）；单实例防双开；开机自启一期不做（y.problems#4）
+- **主窗 skipTaskbar + 托盘常驻**（PL018 改定）：悬停预览待办（预览卡点行 = 勾选）、左键显示 / 聚焦、右键菜单（聚焦 / 吸附 / 置顶 / 退出）
+- 单实例防双开（命名 mutex + 唤前事件，PATCH002.64）；开机自启一期不做（y.problems#4）
+- 诊断日志落 `data/todo.log`（release GUI 子系统无控制台，失败日志统一落盘）
 
 ### 2.4 玻璃效果（沿系列定案）
 
@@ -48,19 +53,20 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 | Linux   | blur + 半透明                                  | 依赖 compositor，妥协方案（延后，problems#1）                          |
 
 - 编译期分支：`#[cfg(target_os = "...")]`，三端互不影响
-- 前端玻璃卡片：CSS `backdrop-filter: blur()` 叠加系统级模糊
+- 前端玻璃卡片：半透明底色 + 聚焦/失焦分态纱（透明 WebView2 下 `backdrop-filter` 不渲染，不依赖它）
 
 ## 3. 技术栈
 
 | 层   | 选型                           | 理由                                |
 | ---- | ------------------------------ | ----------------------------------- |
-| 框架 | Tauri 2（Rust + 系统 WebView） | 三端玻璃插件成熟、包体小（~10MB）   |
+| 框架 | Tauri 2（Rust + 系统 WebView） | 三端玻璃插件成熟、包体小（~15 MB）  |
 | 语言 | Rust（后端全部业务）           | 学习目标 + 状态机/SQLite 表达自然   |
 | 前端 | Vue 3 + TypeScript + Vite      | 与系列一致，组件化玻璃卡片          |
 | 存储 | rusqlite（SQLite）             | 零配置本地库，`data/todo.db` 双落址 |
 | 玻璃 | DWM 按需毛玻璃                 | 板开+聚焦挂、收板/失焦摘，零新依赖  |
+| 测试 | cargo test + vitest            | Rust 核心直测；前端组件/交互用例    |
 
-## 4. 界面设计（玻璃艺术，定案示意）
+## 4. 界面设计（玻璃艺术；以下为立项期线框，实现以当前 UI 为准）
 
 ```
 ┌─────────────────────────────────┐
@@ -76,9 +82,9 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 └─────────────────────────────────┘
 ```
 
-- 无边框全窗拖动；聚焦瞬间 Acrylic 真磨砂、平时 alpha 透明透桌面
-- 深色/浅色跟随系统（prefers-color-scheme）
-- 布局细节随 PL001/PL002 live 目验微调，定稿线框随收口回写 z.plan 附录
+- 无边框全窗拖动；常态 alpha 透明透桌面，**板开且窗口聚焦**时挂系统亚克力、收板/失焦摘回
+- 深色/浅色跟随系统（prefers-color-scheme）；可手动指定或跟随系统
+- 后续细节（归档板 / 三页签 / 详情块 / 浮板）均已在 V0.2.x 迭代中落地，见 README 截图与 `z.plan.md` 附录
 
 ## 5. 工程结构（沿系列目录风格）
 
@@ -89,18 +95,25 @@ CapsuleTODO/
 │   ├── tauri.conf.json     # version 省略回落 Cargo.toml
 │   ├── capabilities/       # ACL 权限
 │   ├── icons/              # 应用图标
-│   └── src/
-│       ├── lib.rs          # 应用装配：玻璃挂载 + 模块注册
-│       ├── main.rs         # 薄入口
-│       └── …               # 业务模块与 commands/ 随一期方案落地
-├── ui/                     # Vue 前端
-│   ├── App.vue
-│   ├── types.ts            # IPC DTO 镜像类型（单一来源 = Rust serde）
-│   └── components/
+│   ├── tests/              # 集成测试（真实库探针 / 迁移 / 图标）
+│   └── src/                # 业务模块（todo / bubble / whiteboard / storage / settings /
+│                           #   hotkey / tray / snap / glass_backdrop / util / diag 等）
+│       └── commands/       # Tauri 命令层
+├── ui/                     # Vue 前端（只做展示）
+│   ├── src/components/     # 三页签 + 各浮板组件
+│   ├── src/composables/    # 组合式逻辑
+│   ├── src/styles/         # 样式层
+│   ├── src/dev/            # DEV mock / 诊断
+│   ├── tests/              # vitest 用例
+│   └── types.ts            # IPC DTO 镜像类型（单一来源 = Rust serde）
+├── design/                 # 设计原型（HTML/CSS/JS）
+├── images/                 # README 预览图
+├── release/                # 随包 README
 ├── configs/                # 用户参数 config.json（运行时写入，gitignore）
-├── data/                   # 运行时数据（gitignore，运行时自建）
-├── assets/                 # 静态资源
-└── .agents/skills/         # 项目自建 skill（audit-project/audit-report/progress-task）
+├── data/                   # 运行时数据 todo.db + images/ + todo.log（gitignore，运行时自建）
+├── z.plan.md / x.progress.md / y.problems.md / w.study.md
+├── future-plan-001.md / future-plan-002.md
+└── .agents/skills/         # 项目自建 skill（audit-project / audit-report / progress-task）
 ```
 
 ## 6. 分期规划
@@ -119,17 +132,18 @@ CapsuleTODO/
 - [x] PL004 页签导航与气泡（三页签骨架 / bubbles 表 / 捕获剪贴板 / 点击复制回 / 满 5 软提醒 + 二态清空）（2026-09-17 收口）
 - [x] PL005 白板（单块文本草稿区 / 防抖自动保存；关窗 flush 修订为防抖兜底）（2026-09-17 收口）
 - [x] PL006 二期收口（验收清单 / 版本推进 0.1.1 / A002 审计修复 / 状态回写）（2026-09-17 收口）
-- 定案要点：气泡仅手动捕获剪贴板（零自动监听）；点击气泡复制回；满 5 固定常量软提醒；清空二态确认；白板纯文本 10,000 字符上限；无全局热键（远期可加）；唯一新依赖 tauri-plugin-clipboard-manager
+- 定案要点（立项期）：气泡仅手动捕获剪贴板（零自动监听）；点击气泡复制回；满 5 固定常量软提醒；清空二态确认；白板纯文本 10,000 字符上限；无全局热键（远期可加）；唯一新依赖 tauri-plugin-clipboard-manager
+- **后续演进（以现行实现为准）**：全局热键 PL015 已落地（默认 Ctrl+Alt+C，可设置）；气泡上限改为 1–20 可调（默认 5）；图片气泡 PL024 / PL025、详情图文块 PL027 已完成；气泡详情与白板的块模型推广（PL028）待定案
 
 （任务条目见 x.progress.md，方案见 z.plan.md 附录 PL004–PL006 与 A002；提交 V0.1.1.1 随二期收口统一执行）
 
-### 三期 — AI 规范（仅记录，不细化）
+### 三期 — AI 规范（仅记录，暂缓不细化）
 
-- 接入 AI，规范 Todo 与临时内容
+- 接入 AI，规范 Todo 与临时内容（V0.2.3 周期内未推进，保持记录）
 
 ## 7. 时间预估
 
-**全职：约 3–5 天**（PL001 1–2 天 / PL002 0.5–1 天 / PL003 1–2 天，含 live 目验往返）；**兼职（每天 2–3 小时）约 1.5–2.5 周**。工程栈与玻璃配方沿系列成熟定案，无探索期。
+**历史预估（一期已于 2026-09-17 收口）**：全职约 3–5 天（PL001 1–2 天 / PL002 0.5–1 天 / PL003 1–2 天，含 live 目验往返）；兼职（每天 2–3 小时）约 1.5–2.5 周。工程栈与玻璃配方沿系列成熟定案，无探索期。实际迭代已远超立项预估（后续 PL008–PL028 与 18 轮审计均在计划外）。
 
 ## 8. 风险与对策
 
@@ -138,7 +152,7 @@ CapsuleTODO/
 | Rust 借用检查学习曲线           | 中     | 状态机/存储先写纯逻辑+单测，小步迭代（系列已实战一轮，经验可复用）                            |
 | Linux 玻璃效果依赖 compositor   | 中     | 文档声明局限；半透明+模糊退化为可接受方案                                                     |
 | 桌面固定形态与全屏/置顶应用冲突 | 已定案 | 置顶 + 全屏让位（1s 轮询动态摘挂 topmost）；live 实测为准，不足以被盖时降级 hide/show（§2.3） |
-| 数据丢失                        | 低     | 操作即持久化；单文件 db 拷贝即备份（双落址沿系列）                                            |
+| 数据丢失                        | 低     | 操作即持久化；备份 = 整拷 `configs/` + `data/`（含 `data/images/` 图片文件）                  |
 
 ## 9. 与系列项目的关系
 
