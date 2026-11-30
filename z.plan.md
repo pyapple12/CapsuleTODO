@@ -1,7 +1,7 @@
 # 项目方案与审计归档（z.plan.md）
 
 > 文件职责：方案文档与审计归档。与 `x.progress.md`（任务清单）、`CapsuleTODO_plan.md`（总体规划）分工：总体规划不动，方案演进与审计记录都落在本文件。
-> 结构：一、已完成 ✅ → 二、待完成 → 三、主题规划（按需）→ 四、审计观察项豁免定案清单 → 附录 PL{NNN}（专题方案，立项时创建）→ 附录 PATCH{NNN}（小修小改方案，立项时创建）→ 附录 A{NNN}（审计报告，由 audit-report 归档环节生成）。
+> 结构：一、已完成 ✅ → 二、待完成 → 三、主题规划（按需）→ 四、审计观察项豁免定案清单 → 附录 PL{NNN}（专题方案，立项时创建）→ 附录 PATCH{NNN}（小修小改方案，立项时创建）→ 附录 A{NNN}（审计报告，由 audit-report 归档环节生成）；PATCH001/PATCH002 保留历史位置，PATCH004 起新立项的 PATCH 按时间追加在文末（与 x.progress 新组同步）。
 
 ## 一、已完成 ✅
 
@@ -61,6 +61,8 @@
 **后续工作（提前登记）：多语言化 / i18n**（2026-10-25 用户定案加入后续工作；范围待细化：界面文案、托盘菜单、设置项、发布说明与日期/时间格式；语言切换策略与资源文件组织待立项讨论，暂不排期）。
 
 **进行中：PL028 气泡详情 + 白板 → 块模型**（2026-10-18 立项，待拍三条决策点：多态块表 vs 三张平行表 / 气泡行内预览口径 / 白板长度上限块口径；方案见附录 PL028，执行拆条见 x.progress.md）。
+
+**待实现：PATCH004 详情跨块选区 Ctrl+X 剪切**（2026-11-30 立项，[GitHub#1](https://github.com/pyapple12/CapsuleTODO/issues/1)；方案见附录 PATCH004，执行拆条见 x.progress.md）。
 
 近期小项：
 
@@ -1847,3 +1849,45 @@ A015 **T9–T15/P41–P46**、A016 **T16–T21**、A017 **T22–T32/P47–P48**�
 - A019 的保存回填、图片选中、事务补块、结构键/脏标记修复均在位，未发现回归。
 - 本机复核：Rust 329 lib + 4 integration、前端 166 测试 / 30 文件全部通过；未发现新增 DTO/命令注册漂移。
 - 既有 T14/P43/T33–T60 等定案项未被重新包装为 P 级。
+
+---
+
+## 附录 PATCH004：详情跨块选区 Ctrl+X 剪切（2026-11-30 立项，[GitHub#1]）
+
+> 背景：详情板每条文本是一块 textarea，跨块选区由 `useNoteSelection` 的自绘模型（`selRange` + 覆盖层）承载。`Ctrl+C` 已在板级 `onWindowKeydown` 接管并走 `note_copy_selection`；`Ctrl+X` 没有分支，落回浏览器原生 cut。跨块拖选时 `collapseAll(hideKey)` 保留源块原生选区，所以实际表现是只剪掉源块那一截，而不是整段跨块范围（复制正常）。
+>
+> 目标：`Ctrl+X` 与 `Ctrl+C` 使用同一选区范围；**先复制成功，再删除**；复制失败、板已关闭、条目已切换、撤销代际变化或选区已变化时不删除；单块内无自绘选区时保持原生剪切；图块选中 / 含图跨块选区按既有软删除与撤销路径处理。
+>
+> 方案对比：
+>
+> - **A（采用）板级 keydown 接管**：在 `onWindowKeydown` 增加 `Ctrl+X` 分支，`preventDefault` 后异步执行“复制 → 校验来源与选区 → 删除”。与现有 `Ctrl+C` 同入口，改动集中在一个组件。
+> - B（不采用）监听 `cut` 事件：键盘与右键菜单都能覆盖，但右键菜单 / 原生选区仍可能先于自绘模型动作，且现有复制链路在 keydown，拆成两套入口会增加分叉。
+> - C（不采用）只把 `Ctrl+X` 映射为 Delete：不满足“剪切 = 写入剪贴板”的语义，且无法复用 `note_copy_selection` 的多格式 / 图片能力。
+>
+> 实现（文件 / 函数级）：
+>
+> 1. `ui/src/components/DetailOverlay.vue` 抽出 `copySelectionPayload(payload): Promise<boolean>` 作为**唯一**复制入口：空 payload → false；`invoke("note_copy_selection", { blocks })` 成功 → true；失败 → `console.error` + false。`copySelection()` 改为用当前选区生成 payload 后调用它；`Ctrl+C` 仍 `void copySelection()`，对外行为不变。
+> 2. 新增 `cutSelection()`：进入时置 `cutInFlight = true`，整体 `try / finally`（异常也复位）；进入时**一次性快照** `isOpen`、`todoId`（`props.todo?.id ?? savedTodoId`）、`undoSeq`、`selRange` 的 from/to（index + offset）、`selectedKey`、起止块 `_key/kind`（必要时文本），并用该快照生成 payload；`await copySelectionPayload(payload)`；失败直接返回（不删）。
+> 3. 复制成功后**依次复核**：`isOpen` 仍为真、`todoId` 未变、`undoSeq` 未变、`selRange` from/to 未变、起止块 `_key/kind` 未变、`selectedKey` 未变；任一项变化 → 只保留剪贴板内容，不删除。这样覆盖“复制在飞时关板 / 切条目 / Ctrl+Z / 后台图片更新”的窗口。
+> 4. 文本分支：`const removed = removeSelectedRange()`（默认 pushUndo 一次）；`!removed` 就返回（不额外清选区）；`clearSelAll()` 收掉原生残留，`focusBlock(blocks[removed.at.index]?._key ?? "", removed.at.offset)`，`scheduleSave()`。
+> 5. 图块分支：复制成功后按当前数组重新查 index，**同时校验 `_key === imageKey && kind === "Image"`** 才 `await deleteBlock(index)`（内部已 pushUndo + 落库；沿用图块 Delete 路径）；再 `clearSelAll()`。key/kind 不再匹配则不删。
+> 6. `onWindowKeydown` 在 Ctrl+C 分支后、Delete 分支前增加：`mod && !e.altKey && (key x/X) && (selRange.value || selectedKey.value)` → `preventDefault(); stopPropagation(); void cutSelection(); return;`。条件与 Ctrl+C 保持一致（不额外拦截 Shift）；`isComposing` / 气泡只读 / 标题输入面的既有早退不变；无自绘选区时放行原生。
+> 7. 失败路径只落 `console.error`（与现有 Ctrl+C 一致，详情板不设提示行），**绝不删除**；`cutInFlight` 在 `finally` 复位，避免异常/拒答后永久失效。
+>
+> 测试与验收：
+>
+> - 组件用例（`ui/tests/detail-overlay.spec.ts`，复用现有跨块选区夹具与 `Element.prototype.animate` 桩）：
+>   - 跨块文本 `Ctrl+X`：`note_copy_selection` payload 与 Ctrl+C 一致、范围删除、光标落起点、`scheduleSave` 触发、`defaultPrevented === true`；
+>   - 跨块首块为图块 / 末块为图块 / 中间多图块：复制与删除顺序正确，文件走软删除可撤销；
+>   - 图块单选 `Ctrl+X`：剪贴板有图、块被删；
+>   - `note_copy_selection` reject：所有块保持不变、选区保留；
+>   - 复制在飞时切条目 / Ctrl+Z（`undoSeq` 变化）：只复制不删除；关板由 `isOpen` 复核覆盖；
+>   - 复制在飞时连续按 `Ctrl+X`：`cutInFlight` 只执行一次；
+>   - 单块原生 `Ctrl+X`：不 `preventDefault`、不调用 `note_copy_selection`；
+>   - `Ctrl+X` 后 `Ctrl+Z`：选区内容恢复。
+> - 门禁：`npm test`、`npm run build`、`npm run build:diag`、prettier；无 Rust / 命令 / schema 变更。
+> - live：文本跨段、文+图跨段、图块单选、单块内剪切四条路径；失败路径由 mock / 单测覆盖。
+>
+> 风险与回退：生产代码只动 `DetailOverlay.vue` 一个前端文件，另改 `ui/tests/detail-overlay.spec.ts`；不改 `note_copy_selection` 契约。最大风险是 keydown 拦截漏掉 `preventDefault` 时原生 cut 二次执行——用组件测试断言 `preventDefault` 与调用次数；回退为删除该分支与 `cutSelection`。
+>
+> 状态：✅ **已收口（2026-12-01）**——`DetailOverlay.vue` 的板级 Ctrl+X、复制 payload 快照、异步来源复核、`cutInFlight` / `finally`、图块 key/kind 复核已落；`detail-overlay.spec.ts` 新增跨块文本/首图/末图/含图/图块单选/复制失败/连续剪切/切条目/撤销恢复/单块原生共 10 条用例；`npm test` 176 / 30 文件、`npm run build`、`npm run build:diag`、`vue-tsc`、`cargo test`（329 lib + 4 integration）通过；live 用户验收通过；随 **V0.2.4** 发布。

@@ -52,6 +52,11 @@ const IMAGE_FIRST_BLOCKS: NoteBlock[] = [
   { id: 32, kind: "Text", text: "尾", image_path: null },
 ];
 
+const IMAGE_LAST_BLOCKS: NoteBlock[] = [
+  { id: 41, kind: "Text", text: "头", image_path: null },
+  { id: 42, kind: "Image", text: "", image_path: "C:/tmp/last.png" },
+];
+
 const PENDING_TEXT = "🖼 下载中…";
 const PENDING_BLOCKS: NoteBlock[] = [
   { id: 71, kind: "Text", text: PENDING_TEXT, image_path: null },
@@ -1179,6 +1184,323 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     expect(blockHandler).not.toHaveBeenCalled();
+  });
+
+  it("跨块选区 Ctrl+X 复制后按选区删除（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    const first = wrapper.findAll<HTMLTextAreaElement>("textarea.note-block-text")[0];
+    first.element.focus();
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "a",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushPromises();
+    const cutEvent = new KeyboardEvent("keydown", {
+      key: "x",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(cutEvent);
+    await flushPromises();
+    await flushPromises();
+
+    expect(cutEvent.defaultPrevented).toBe(true);
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "note_copy_selection");
+    expect(copyCall?.[1]).toEqual({
+      blocks: [
+        { kind: "Text", text: "abc", block_id: 11 },
+        { kind: "Text", text: "def", block_id: 12 },
+      ],
+    });
+    const values = wrapper
+      .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+      .map((el) => el.element.value);
+    expect(values).toEqual([""]);
+  });
+
+  it("跨块选区 Ctrl+X 后 Ctrl+Z 恢复内容（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    await flushPromises();
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual([""]);
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    await flushPromises();
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual(["abc", "def"]);
+  });
+
+  it("复制在飞时连续 Ctrl+X 只执行一次（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    let resolveCopy!: (value: unknown) => void;
+    const pendingCopy = new Promise<unknown>((resolve) => {
+      resolveCopy = resolve;
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "note_copy_selection") return pendingCopy;
+      return undefined;
+    });
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "note_copy_selection")).toHaveLength(1);
+    resolveCopy(undefined);
+    await flushPromises();
+    await flushPromises();
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual([""]);
+  });
+
+  it("复制在飞时切条目只复制不删除（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    let resolveCopy!: (value: unknown) => void;
+    const pendingCopy = new Promise<unknown>((resolve) => {
+      resolveCopy = resolve;
+    });
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "note_copy_selection") return pendingCopy;
+      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
+      if (cmd === "note_blocks_save") {
+        const input = (args?.blocks ?? []) as NoteBlock[];
+        return input.map((block, index) => ({ ...block, id: block.id || 100 + index }));
+      }
+      return undefined;
+    });
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+
+    await wrapper.setProps({ todo: TODO2, bubble: null, anchor: { x: 0, y: 0 } });
+    await flushPromises();
+    resolveCopy(undefined);
+    await flushPromises();
+    await flushPromises();
+
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual(["abc", "def"]);
+  });
+
+  it("跨块选区 Ctrl+X 含图时按范围删除（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, IMAGE_BLOCKS);
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    await flushPromises();
+
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "note_copy_selection");
+    expect(copyCall?.[1]).toEqual({
+      blocks: [
+        { kind: "Text", text: "前", block_id: 21 },
+        { kind: "Image", text: "", block_id: 22 },
+        { kind: "Text", text: "后", block_id: 23 },
+      ],
+    });
+    expect(wrapper.findAll(".note-block-image")).toHaveLength(0);
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual([""]);
+  });
+
+  it("首块为图块时 Ctrl+X 按范围删除（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, IMAGE_FIRST_BLOCKS);
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.findAll(".note-block-image")).toHaveLength(0);
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual([""]);
+  });
+
+  it("末块为图块时 Ctrl+X 按范围删除（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, IMAGE_LAST_BLOCKS);
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.findAll(".note-block-image")).toHaveLength(0);
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual([""]);
+  });
+
+  it("图块单选 Ctrl+X 复制并删除图块（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, IMAGE_BLOCKS);
+    const image = wrapper.find(".note-block-image");
+    await image.trigger("click");
+    await flushPromises();
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    await flushPromises();
+
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "note_copy_selection");
+    expect(copyCall?.[1]).toEqual({
+      blocks: [{ kind: "Image", text: "", block_id: 22 }],
+    });
+    expect(wrapper.findAll(".note-block-image")).toHaveLength(0);
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual(["前", "后"]);
+  });
+
+  it("剪切复制失败时不删除内容（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "note_copy_selection") throw new Error("clipboard unavailable");
+      return undefined;
+    });
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+
+    expect(errSpy).toHaveBeenCalled();
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+        .map((el) => el.element.value),
+    ).toEqual(["abc", "def"]);
+  });
+
+  it("单块原生 Ctrl+X 不被板级拦截（PATCH004）", async () => {
+    wrapper = mount(DetailOverlay, {
+      attachTo: document.body,
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    const first = wrapper.findAll<HTMLTextAreaElement>("textarea.note-block-text")[0];
+    first.element.focus();
+    first.element.setSelectionRange(1, 2);
+    const event = new KeyboardEvent("keydown", {
+      key: "x",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    first.element.dispatchEvent(event);
+    await flushPromises();
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "note_copy_selection")).toHaveLength(0);
   });
 
   it("删除图块后 Ctrl+Z 恢复同一图块，且不提前收场", async () => {

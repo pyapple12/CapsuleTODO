@@ -81,6 +81,12 @@
 
 ## 更新日志
 
+### v0.2.4
+
+**修复**
+
+- 修复详情板跨块选区按 `Ctrl+X` 时只剪切原生单块、未按整段自绘选区处理的问题；现在剪切会先复制整段选区（含图块），复制成功后按同一范围删除，并支持撤销、切源与复制失败保护。
+
 ### v0.2.3
 
 **新增**
@@ -147,7 +153,7 @@
 
 ---
 
-CapsuleTODO V0.2.3 · 仅供学习交流使用
+CapsuleTODO V0.2.4 · 仅供学习交流使用
 
 ---
 
@@ -232,6 +238,12 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 
 ## Changelog
 
+### v0.2.4
+
+**Fixed**
+
+- Fixed cross-block selection `Ctrl+X` in the detail panel cutting only the native single-block selection; cut now copies the full selected range (including image blocks) and removes the same range after a successful copy, with undo, item-switch and copy-failure protection.
+
 ### v0.2.3
 
 **Added**
@@ -298,4 +310,4 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 
 ---
 
-CapsuleTODO V0.2.3 · For learning and exchange only
+CapsuleTODO V0.2.4 · For learning and exchange only

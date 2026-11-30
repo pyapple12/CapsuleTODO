@@ -843,6 +843,17 @@ function onWindowKeydown(e: KeyboardEvent): void {
     void copySelection();
     return;
   }
+  if (
+    mod &&
+    !e.altKey &&
+    (e.key === "x" || e.key === "X") &&
+    (selRange.value || selectedKey.value) // PATCH004：跨块选区 / 图块选中态剪切
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    void cutSelection();
+    return;
+  }
   if ((e.key === "Delete" || e.key === "Backspace") && selRange.value) {
     e.preventDefault();
     e.stopPropagation(); // FIX015.3：板级已处理，禁止块级 handler 用陈旧 index 二次删除
@@ -1757,6 +1768,76 @@ interface NoteCopyBlockInput {
   block_id: number;
 }
 
+/** Ctrl+X 剪切在飞守卫：复制异步期间禁止重复进入，异常路径由 finally 复位 */
+let cutInFlight = false;
+
+/** 复制成功后复核用的选区快照（PATCH004）：板/条目/代际 + 自绘选区 + 块内容 */
+interface CutSnapshot {
+  todoId: number | null;
+  undoSeq: number;
+  from: SelPoint | null;
+  to: SelPoint | null;
+  imageKey: string | null;
+  blocks: Array<{ key: string; kind: LocalBlock["kind"]; text: string }>;
+}
+
+/** 生成自绘选区内的块快照（只收选区范围；用于 await 后确认内容未变） */
+function cutBlockSnapshot(from: SelPoint, to: SelPoint): CutSnapshot["blocks"] {
+  const list = blocks.value;
+  const start = Math.max(0, from.index);
+  const end = Math.min(list.length - 1, to.index);
+  if (start > end) return [];
+  return list.slice(start, end + 1).map((block) => ({
+    key: block._key,
+    kind: block.kind,
+    text: block.text,
+  }));
+}
+
+/** 复制成功后复核：板开、条目/撤销代际未变、选区端点未变、选中块内容未变 */
+function cutSnapshotStillValid(snap: CutSnapshot): boolean {
+  if (!isOpen.value) return false;
+  const todoId = props.todo?.id ?? savedTodoId;
+  if (todoId !== snap.todoId || undoSeq !== snap.undoSeq) return false;
+  const r = selRange.value;
+  if (snap.from == null || snap.to == null) {
+    if (r != null) return false;
+  } else {
+    if (!r) return false;
+    if (
+      r.from.index !== snap.from.index ||
+      r.from.offset !== snap.from.offset ||
+      r.to.index !== snap.to.index ||
+      r.to.offset !== snap.to.offset
+    ) {
+      return false;
+    }
+  }
+  if (selectedKey.value !== snap.imageKey) return false;
+  if (snap.imageKey) {
+    const picked = blocks.value.find((block) => block._key === snap.imageKey);
+    if (!picked || picked.kind !== "Image") return false;
+  }
+  if (snap.from && snap.to) {
+    const now = cutBlockSnapshot(snap.from, snap.to);
+    if (now.length !== snap.blocks.length) return false;
+    for (let i = 0; i < now.length; i += 1) {
+      const before = snap.blocks[i];
+      const after = now[i];
+      if (
+        !before ||
+        !after ||
+        before.key !== after.key ||
+        before.kind !== after.kind ||
+        before.text !== after.text
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** 收集待复制块（PATCH002.24）：跨块选区优先（三段区间 = 起点块尾段 / 中间整块 /
  * 终点块首段），否则图块单击选中态单块；两者皆无 → 空数组（调用方直接返回） */
 function copyPayload(): NoteCopyBlockInput[] {
@@ -1781,16 +1862,65 @@ function copyPayload(): NoteCopyBlockInput[] {
     : [];
 }
 
+/** 复制 payload 到系统剪贴板（PATCH004：Ctrl+C / Ctrl+X 共用；返回是否成功） */
+async function copySelectionPayload(payload: NoteCopyBlockInput[]): Promise<boolean> {
+  if (payload.length === 0) return false;
+  try {
+    await invoke("note_copy_selection", { blocks: payload });
+    return true;
+  } catch (err) {
+    console.error("复制选区失败", err);
+    return false;
+  }
+}
+
 /** 复制选区 / 图块到系统剪贴板（PATCH002.24）：走 Rust **一次写入**——纯文本 +
  * CF_HTML（应用内图内联 base64 data URL，超上限降级占位）+ 首图 PNG/CF_DIB 三格式；
  * 失败落 console，不吞 */
-async function copySelection(): Promise<void> {
-  const payload = copyPayload();
-  if (payload.length === 0) return;
+async function copySelection(): Promise<boolean> {
+  return copySelectionPayload(copyPayload());
+}
+
+/** 跨块选区 / 图块选中态剪切（PATCH004）：先复制成功，再按同一快照删除。
+ * 复制在飞期间关板 / 切条目 / 撤销 / 选区或块内容变化 → 只复制不删除。 */
+async function cutSelection(): Promise<void> {
+  if (cutInFlight) return;
+  const r = selRange.value;
+  const imageKey = selectedKey.value;
+  if (!r && !imageKey) return;
+  cutInFlight = true;
   try {
-    await invoke("note_copy_selection", { blocks: payload });
+    const snap: CutSnapshot = {
+      todoId: props.todo?.id ?? savedTodoId,
+      undoSeq,
+      from: r ? { ...r.from } : null,
+      to: r ? { ...r.to } : null,
+      imageKey,
+      blocks: r ? cutBlockSnapshot(r.from, r.to) : [],
+    };
+    const payload = copyPayload();
+    const copied = await copySelectionPayload(payload);
+    if (!copied || !cutSnapshotStillValid(snap)) return;
+    if (r) {
+      const removed = removeSelectedRange();
+      if (!removed) return;
+      clearSelAll();
+      focusBlock(blocks.value[removed.at.index]?._key ?? "", removed.at.offset);
+      scheduleSave();
+      return;
+    }
+    if (imageKey) {
+      const index = blocks.value.findIndex(
+        (block) => block._key === imageKey && block.kind === "Image",
+      );
+      if (index < 0) return;
+      await deleteBlock(index);
+      clearSelAll();
+    }
   } catch (err) {
-    console.error("复制选区失败", err);
+    console.error("剪切选区失败", err);
+  } finally {
+    cutInFlight = false;
   }
 }
 
