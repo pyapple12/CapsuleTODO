@@ -11,6 +11,10 @@ pub const MOD_ALT: u32 = 0x1;
 pub const MOD_CONTROL: u32 = 0x2;
 pub const MOD_SHIFT: u32 = 0x4;
 pub const MOD_WIN: u32 = 0x8;
+/// Win32 MOD_NOREPEAT（0x4000）：按住热键只投递一次 WM_HOTKEY，防系统自动重复
+/// 反复触发整条捕获链（快照 / 合成 Ctrl+C / 等剪贴板 / 恢复）；只进注册位，不进
+/// `combo.mods`，显示与解析语义不受影响（Win7+ 支持）
+pub const MOD_NOREPEAT: u32 = 0x4000;
 
 /// 热键错误（跨 IPC：经 `From<HotkeyError>` 转 CommandError 承载可读串，本类型不直接序列化）
 #[derive(Debug, Error)]
@@ -280,7 +284,7 @@ pub fn reregister(combo: HotkeyCombo) -> Result<(), String> {
         .spawn(move || {
             // my_gen 已被 move 闭包捕获（发起轮代际副本），双查比对全局计数
             unsafe {
-                if win::RegisterHotKey(0, HOTKEY_ID, combo.mods, combo.vk) == 0 {
+                if win::RegisterHotKey(0, HOTKEY_ID, combo.mods | MOD_NOREPEAT, combo.vk) == 0 {
                     let _ = tx.send(Err(
                         "RegisterHotKey 失败（热键可能被其它程序占用）".to_string()
                     ));

@@ -62,6 +62,27 @@ fn file_db_migrates_sort_order_and_persists_reorder() {
         "气泡回填后展示序 = 新在前（历史 unshift 语义）"
     );
 
+    // 2.1) FIX021.6：回填值必须真实写入。list 在 sort_order 为 NULL 时会退回 id 兜底，
+    // 旧断言（todo 段 [1,2,3,4]）因此抓不到“漏回填”；这里直查列值锁死迁移语义。
+    let raw = rusqlite::Connection::open(&path).expect("直查迁移库");
+    let todo_orders: Vec<(i64, i64)> = raw
+        .prepare("SELECT id, sort_order FROM todos ORDER BY id")
+        .expect("prepare todos")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query todos")
+        .collect::<Result<_, _>>()
+        .expect("collect todos");
+    assert_eq!(todo_orders, vec![(1, 0), (2, 1), (3, 2), (4, 0)]);
+    let bubble_orders: Vec<(i64, i64)> = raw
+        .prepare("SELECT id, sort_order FROM bubbles ORDER BY id")
+        .expect("prepare bubbles")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query bubbles")
+        .collect::<Result<_, _>>()
+        .expect("collect bubbles");
+    assert_eq!(bubble_orders, vec![(1, 2), (2, 1), (3, 0)]);
+    drop(raw);
+
     // 3) reorder 落盘（清单 + 气泡）
     st.reorder_todos(&[3, 1, 2]).expect("重排");
     st.reorder_bubbles(&[2, 3, 1]).expect("气泡重排");
