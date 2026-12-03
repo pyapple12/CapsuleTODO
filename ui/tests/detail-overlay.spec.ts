@@ -62,6 +62,12 @@ const PENDING_BLOCKS: NoteBlock[] = [
   { id: 71, kind: "Text", text: PENDING_TEXT, image_path: null },
   { id: 72, kind: "Text", text: "尾", image_path: null },
 ];
+/** FIX021.2：占位块夹在两段普通文本之间，用于验证拆/合守卫。 */
+const PENDING_MID_BLOCKS: NoteBlock[] = [
+  { id: 90, kind: "Text", text: "头", image_path: null },
+  { id: 91, kind: "Text", text: PENDING_TEXT, image_path: null },
+  { id: 92, kind: "Text", text: "尾", image_path: null },
+];
 
 /** 安装读取/保存 mock；保存按入参回填 id，模拟 Rust 侧。 */
 function mockNoteInvoke(blocks: NoteBlock[]): void {
@@ -87,6 +93,19 @@ async function openDetail(wrapper: VueWrapper, blocks: NoteBlock[]): Promise<voi
   mockNoteInvoke(blocks);
   await wrapper.setProps({ todo: TODO, bubble: null, anchor: { x: 0, y: 0 } });
   await flushPromises();
+}
+
+/** 取最近一次 note_blocks_save 的块载荷（FIX021 用例共用）。 */
+function lastSavedBlocks(): NoteBlock[] {
+  const saves = invokeMock.mock.calls
+    .filter(([cmd]) => cmd === "note_blocks_save")
+    .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
+  return saves[saves.length - 1] ?? [];
+}
+
+/** note_blocks_save 调用次数（FIX021 用例共用）。 */
+function saveCallCount(): number {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === "note_blocks_save").length;
 }
 
 describe("DetailOverlay 组件级交互（FIX014.35）", () => {
@@ -275,6 +294,132 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
       .map((el) => el.element.value);
     expect(values).toEqual([PENDING_TEXT, "插", "尾"]);
     expect(paste.defaultPrevented).toBe(true);
+  });
+
+  it("占位块块首 Enter 前插空块、占位 id/文本不变（FIX021.2）", async () => {
+    wrapper = mount(DetailOverlay, {
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, PENDING_MID_BLOCKS);
+    vi.useFakeTimers();
+
+    const pending = wrapper.findAll<HTMLTextAreaElement>("textarea.note-block-text")[1];
+    pending.element.focus();
+    pending.element.setSelectionRange(0, 0);
+    await pending.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    const values = wrapper
+      .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+      .map((el) => el.element.value);
+    expect(values).toEqual(["头", "", PENDING_TEXT, "尾"]);
+
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+    const payload = lastSavedBlocks();
+    expect(payload.map((block) => block.id)).toEqual([90, 0, 91, 92]);
+    expect(payload[2].text).toBe(PENDING_TEXT);
+  });
+
+  it("占位块块尾 Enter 后插空块、占位 id/文本不变（FIX021.2）", async () => {
+    wrapper = mount(DetailOverlay, {
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, PENDING_MID_BLOCKS);
+    vi.useFakeTimers();
+
+    const pending = wrapper.findAll<HTMLTextAreaElement>("textarea.note-block-text")[1];
+    pending.element.focus();
+    pending.element.setSelectionRange(PENDING_TEXT.length, PENDING_TEXT.length);
+    await pending.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    const values = wrapper
+      .findAll<HTMLTextAreaElement>("textarea.note-block-text")
+      .map((el) => el.element.value);
+    expect(values).toEqual(["头", PENDING_TEXT, "", "尾"]);
+
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+    const payload = lastSavedBlocks();
+    expect(payload.map((block) => block.id)).toEqual([90, 91, 0, 92]);
+    expect(payload[1].text).toBe(PENDING_TEXT);
+  });
+
+  it("占位块块首 Backspace / 块尾 Delete 均不合并（FIX021.2）", async () => {
+    wrapper = mount(DetailOverlay, {
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, PENDING_MID_BLOCKS);
+    const textareas = wrapper.findAll<HTMLTextAreaElement>("textarea.note-block-text");
+
+    textareas[1].element.focus();
+    textareas[1].element.setSelectionRange(0, 0);
+    await textareas[1].trigger("keydown", { key: "Backspace" });
+    await flushPromises();
+    expect(textareas.map((el) => el.element.value)).toEqual(["头", PENDING_TEXT, "尾"]);
+
+    textareas[1].element.focus();
+    textareas[1].element.setSelectionRange(PENDING_TEXT.length, PENDING_TEXT.length);
+    await textareas[1].trigger("keydown", { key: "Delete" });
+    await flushPromises();
+    expect(textareas.map((el) => el.element.value)).toEqual(["头", PENDING_TEXT, "尾"]);
+    expect(saveCallCount()).toBe(0);
+  });
+
+  it("前块块尾 Delete 不吞占位块（FIX021.2）", async () => {
+    wrapper = mount(DetailOverlay, {
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, PENDING_MID_BLOCKS);
+    const textareas = wrapper.findAll<HTMLTextAreaElement>("textarea.note-block-text");
+
+    textareas[0].element.focus();
+    textareas[0].element.setSelectionRange(1, 1);
+    await textareas[0].trigger("keydown", { key: "Delete" });
+    await flushPromises();
+
+    expect(textareas.map((el) => el.element.value)).toEqual(["头", PENDING_TEXT, "尾"]);
+    expect(saveCallCount()).toBe(0);
+  });
+
+  it("输入后 300ms 内关板仍广播 changed（FIX021.1）", async () => {
+    wrapper = mount(DetailOverlay, {
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    vi.useFakeTimers();
+
+    const first = wrapper.find<HTMLTextAreaElement>("textarea.note-block-text");
+    await first.setValue("abcd");
+    expect(saveCallCount()).toBe(0); // 防抖未到点：关板前尚未保存
+
+    await wrapper.setProps({ todo: null, bubble: null, anchor: null });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("changed")).toHaveLength(1);
+    expect(saveCallCount()).toBe(1);
+    expect(lastSavedBlocks()[0].text).toBe("abcd");
+  });
+
+  it("防抖保存只广播一次、关板不重复（FIX021.1）", async () => {
+    wrapper = mount(DetailOverlay, {
+      props: { todo: null, bubble: null, anchor: null },
+    });
+    await openDetail(wrapper, TEXT_BLOCKS);
+    vi.useFakeTimers();
+
+    const first = wrapper.find<HTMLTextAreaElement>("textarea.note-block-text");
+    await first.setValue("abcd");
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+    expect(wrapper.emitted("changed")).toHaveLength(1);
+
+    await wrapper.setProps({ todo: null, bubble: null, anchor: null });
+    await flushPromises();
+    expect(wrapper.emitted("changed")).toHaveLength(1);
+    expect(saveCallCount()).toBe(1);
   });
 
   it("非图片文件 no_image + 空 plain 不删除选中文字", async () => {

@@ -323,8 +323,14 @@ async function saveBlocksForCore(
   const payload = list.map((b) => ({ id: b.id, kind: b.kind, text: b.text }));
   try {
     const saved = await invoke<NoteBlock[]>("note_blocks_save", { todoId, blocks: payload });
-    // 仅当该列表仍是"当前列表"才回填本地状态；切源后 list 已被换掉 → 只落库、不动当前条目态
-    if (blocks.value !== list) return true;
+    // 仅当该列表仍是"当前列表"才回填本地状态；切源后 list 已被换掉 → 只落库、不动当前条目态。
+    // FIX021.1：**快照路径（关板 / 切条目 / 气泡切源）同样必须广播 changed**——库里已变，
+    // 父级 `onDetailChanged` 重拉清单才有新的 `has_note` 红点；只广播，不回填、不改 saved*。
+    // 每条保存链只发一次：本分支直接返回；普通路径走函数尾 :379；follow-up 递归由内层发。
+    if (blocks.value !== list) {
+      emit("changed");
+      return true;
+    }
     // FIX018.9 / FIX019.1：按 _key 回填而非按下标。只有发送后本地未改动的块才采纳
     // 服务端的 kind/text；后台图完成等规范化不能覆盖用户正在编辑的内容。
     const savedByKey = new Map<string, NoteBlock>();
@@ -490,6 +496,25 @@ function onBlockInput(index: number, e: Event): void {
 function splitBlock(index: number, at: number, push = true): void {
   const block = blocks.value[index];
   if (!block) return;
+  // FIX021.2：pending 占位是远端图任务的锚点（block_id + 整段文本 + source_url 三条件），
+  // 拆行会改写文本并造出无源新块 → 后台任务失配、图片永久丢失且残留"下载中…"。
+  // 占位行**不拆**：Enter 只在整段占位前（光标在块首）或后插一个空文本块，占位本体原样
+  // 保留；选中文本后按键仍走原生"替换选区"语义（用户明确编辑占位文本 = 放弃下载）。
+  if (isPendingImageBlock(block)) {
+    if (push) pushUndo();
+    const created: LocalBlock = {
+      id: 0,
+      kind: "Text",
+      text: "",
+      image_path: null,
+      _key: localKey(),
+    };
+    const insertAt = at <= 0 ? index : index + 1;
+    blocks.value.splice(insertAt, 0, created);
+    scheduleSave();
+    focusBlock(created._key, 0);
+    return;
+  }
   if (push) pushUndo(); // 结构性操作入栈（Ctrl+Z 可回退本次拆块）
   const created: LocalBlock = {
     id: 0,
@@ -512,6 +537,9 @@ function mergeWithPrev(index: number): void {
   const prev = blocks.value[index - 1];
   const cur = blocks.value[index];
   if (!prev || !cur || prev.kind !== "Text") return;
+  // FIX021.2：pending 占位不能作为合并的**来源或目标**——文本被拼走 / 被追加都会让后台
+  // 任务按"整段占位 + source_url"失配，图片丢失。空行删除走 deleteBlock，不经过这里。
+  if (isPendingImageBlock(cur) || isPendingImageBlock(prev)) return;
   pushUndo();
   const joinAt = prev.text.length;
   // PATCH002.44：合并改内容高 → 钉住视口（锚 = 光标块，其顶不变）
@@ -652,6 +680,10 @@ function mergeWithNext(index: number): void {
   const cur = blocks.value[index];
   const next = blocks.value[index + 1];
   if (!cur || !next || next.kind !== "Text") return;
+  // FIX021.2：下块是占位 → 拼上来等于把占位文本挪到本行、源行被删；本块是占位 →
+  // 只有空下块可并（文本不变），非空下块会改写占位文本。两种都拒绝。
+  if (isPendingImageBlock(next)) return;
+  if (isPendingImageBlock(cur) && next.text !== "") return;
   pushUndo();
   const caret = cur.text.length;
   // PATCH002.44：合并改内容高 → 钉住视口（锚 = 光标块，其顶不变）

@@ -158,25 +158,40 @@ fn snap_if_needed(window: &tauri::Window) {
     }
 }
 
-/// 默认落位：主屏右上距边 40px（窗口物理尺寸按当前缩放比换算；FIX011 后由
-/// 右下改右上，用户定案 2026-10-03）
+/// 默认落位边距（物理像素）：主屏工作区右上角向内缩进（V0.2.0.0 由右下改右上，用户定案）
+const DEFAULT_MARGIN_PX: i32 = 40;
+
+/// 默认落位纯函数（FIX021.3）：工作区右上内缩边距，返回窗口 **outer 左上角**。
+/// `work` = 已排除任务栏的工作区；`outer_w` = 窗口外框宽（含无边框窗口的隐形 resize 边）。
+/// 为什么用 outer：`set_position` 设的是外框坐标，用 inner 宽计算会固定偏掉隐形边宽度。
+fn default_position_in(work: snap::RectI32, outer_w: i32) -> (i32, i32) {
+    (
+        work.x + work.w - outer_w - DEFAULT_MARGIN_PX,
+        work.y + DEFAULT_MARGIN_PX,
+    )
+}
+
+/// 默认落位：主屏**工作区**右上距边 40px（FIX021.3：排除任务栏，宽度用外框；
+/// 旧实现用整屏矩形 + inner 宽算 outer 坐标 ⇒ 右侧任务栏会压窗、可视右边距少 8px）。
 fn default_position(
     window: &WebviewWindow,
 ) -> Result<PhysicalPosition<i32>, Box<dyn std::error::Error>> {
-    const MARGIN_PX: i32 = 40;
     let monitor = window
         .primary_monitor()?
         .ok_or("无主显示器，无法计算默认落位")?;
-    let pos = monitor.position();
-    let size = monitor.size();
-    // FIX006.16 尺寸单源：读窗口实际尺寸（创建时已按 tauri.conf 定型）替代硬编码
-    // 300×400 字面量——conf 尺寸调整后落位偏移自动跟随，无双处漂移
-    let inner = window.inner_size()?;
-    let win_w = inner.width as i32;
-    Ok(PhysicalPosition::new(
-        pos.x + size.width as i32 - win_w - MARGIN_PX,
-        pos.y + MARGIN_PX,
-    ))
+    let work = monitor.work_area();
+    // FIX006.16 尺寸单源：读窗口实际外框尺寸（conf 尺寸调整后落位偏移自动跟随）
+    let outer = window.outer_size()?;
+    let (x, y) = default_position_in(
+        snap::RectI32 {
+            x: work.position.x,
+            y: work.position.y,
+            w: work.size.width as i32,
+            h: work.size.height as i32,
+        },
+        outer.width as i32,
+    );
+    Ok(PhysicalPosition::new(x, y))
 }
 
 /// 保存的位置是否落在任一显示器范围内（越界兜底：显示器拓扑变化后回默认位）。
@@ -748,4 +763,46 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_position_in;
+    use crate::snap::RectI32;
+
+    /// 底部任务栏：工作区宽 = 屏宽，x = 工作区右 − 外框宽 − 40，y 从工作区顶算。
+    #[test]
+    fn default_position_stays_inside_bottom_taskbar_work_area() {
+        let work = RectI32 {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        assert_eq!(default_position_in(work, 316), (1920 - 316 - 40, 40));
+    }
+
+    /// 右侧任务栏：工作区窄 40px，窗口右缘不得压进任务栏。
+    #[test]
+    fn default_position_uses_right_taskbar_work_area() {
+        let work = RectI32 {
+            x: 0,
+            y: 0,
+            w: 1880,
+            h: 1080,
+        };
+        assert_eq!(default_position_in(work, 316), (1880 - 316 - 40, 40));
+    }
+
+    /// 顶部任务栏 + 副屏偏移：x/y 都从工作区原点算，而不是整屏原点。
+    #[test]
+    fn default_position_offsets_by_work_area_origin() {
+        let work = RectI32 {
+            x: 1920,
+            y: 40,
+            w: 1920,
+            h: 1040,
+        };
+        assert_eq!(default_position_in(work, 300), (1920 + 1920 - 300 - 40, 80));
+    }
 }

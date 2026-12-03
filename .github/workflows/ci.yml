@@ -76,7 +76,7 @@ jobs:
         run: npm run build:diag
 
       - name: prettier 格式检查
-        run: npx prettier --check AGENTS.md README.md x.progress.md z.plan.md package.json vite.config.ts vitest.config.ts .github/workflows/ci.yml scripts/tauri.mjs "ui/**/*.{ts,vue,css}"
+        run: npx prettier --check AGENTS.md README.md x.progress.md z.plan.md package.json vite.config.ts vitest.config.ts .github/workflows/ci.yml .github/workflows/release.yml scripts/tauri.mjs "ui/**/*.{ts,vue,css}"
 
   # FIX017.13：非 Windows 代码路径只靠 cargo check/clippy 暴露 unused/cfg 问题；
   # Windows job 永远看不到，故单列 Linux 编译门禁。

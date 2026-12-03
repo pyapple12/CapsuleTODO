@@ -1,0 +1,177 @@
+# CapsuleTODO 自动发版（V0.2.5 起生效）
+# 触发：推送 v* tag（或 Actions → Release → Run workflow 指定已存在的 tag）。
+# 运行于 GitHub windows-latest，使用内置 GITHUB_TOKEN（contents: write），不需要个人 PAT。
+# 发布输入全部入库：release/notes/v<X.Y.Z>.title.txt（单行标题）+ release/notes/v<X.Y.Z>.md
+# （正文，中英双语、不得含 H1）。本机只负责代码 / 文档 / commit / tag，构建、压缩、
+# 建 Release 全在云端；手工打包流程见 AGENTS.md「手工回退」。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已存在的 tag，如 v0.2.5"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # cargo 编译产物缓存（与 CI 同口径，首次 ~6min、命中后 ~3min）
+      - name: Rust 缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: npm ci
+        run: npm ci
+
+      # 发布输入与版本一致性：tag ↔ Cargo.toml ↔ 标题 / 正文文件
+      - name: 校验版本与发布输入
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "tag 格式不支持：$tag（应为 vX.Y.Z，三段式）"
+          }
+
+          $match = Select-String -Path core/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+            Select-Object -First 1
+          if (-not $match) {
+            throw "无法从 core/Cargo.toml 读取 version"
+          }
+          $version = $match.Matches[0].Groups[1].Value
+          if ($tag -ne "v$version") {
+            throw "tag $tag 与 core/Cargo.toml 版本 $version 不一致"
+          }
+
+          $titleFile = "release/notes/$tag.title.txt"
+          $notesFile = "release/notes/$tag.md"
+          if (-not (Test-Path $titleFile)) {
+            throw "缺少 Release 标题文件：$titleFile"
+          }
+          if (-not (Test-Path $notesFile)) {
+            throw "缺少 Release 正文文件：$notesFile"
+          }
+          if (-not (Test-Path "release/README.md")) {
+            throw "缺少随包说明 release/README.md"
+          }
+
+          $titleLines = @(Get-Content $titleFile | Where-Object { $_.Trim() -ne "" })
+          if ($titleLines.Count -ne 1) {
+            throw "标题文件必须只有一行（且不得含 #）：$titleFile"
+          }
+          $title = $titleLines[0].Trim()
+          if ($title -notmatch "^CapsuleTODO V\d+\.\d+\.\d+ —— .+$") {
+            throw "标题格式不符（应为 CapsuleTODO VX.Y.Z —— 摘要）：$title"
+          }
+          if ($title -notmatch "^CapsuleTODO V$([regex]::Escape($version)) —— ") {
+            throw "标题版本与 $version 不一致：$title"
+          }
+
+          # 正文含 H1 会与 Release 页面标题重复，直接拦下
+          $h1 = Select-String -Path $notesFile -Pattern '^# ' | Select-Object -First 1
+          if ($h1) {
+            throw "Release 正文不得含 H1（第 $($h1.LineNumber) 行）：$notesFile"
+          }
+
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # beforeBuildCommand 已内含 npm run build（vue-tsc + vite），无需单独构建前端
+      - name: 构建发布 exe
+        run: npm run tauri build -- --no-bundle
+
+      - name: 打包 zip 与 SHA256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "core/target/release/capsule-todo.exe"
+          if (-not (Test-Path $exe)) {
+            throw "构建产物缺失：$exe"
+          }
+
+          $actual = (Get-Item $exe).VersionInfo.FileVersion
+          if ($actual -ne $env:VERSION) {
+            throw "exe 文件版本 $actual 与 Cargo 版本 $($env:VERSION) 不一致"
+          }
+
+          Copy-Item $exe release/capsule-todo.exe -Force
+
+          $zipName = "CapsuleTODO_$($env:TAG)_win_x64.zip"
+          $zip = "release/$zipName"
+          Compress-Archive -Path release/capsule-todo.exe, release/README.md `
+            -DestinationPath $zip -Force
+
+          # zip 内只允许 exe + README（根目录平铺，不带 configs/、data/）
+          # 用 .NET ZipFile 读条目，不依赖 runner 上 tar 的实现（Git 自带 GNU tar 读不了 zip）
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipArchive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            $actualNames = @($zipArchive.Entries | ForEach-Object { $_.FullName })
+          }
+          finally {
+            $zipArchive.Dispose()
+          }
+          $expected = @("capsule-todo.exe", "README.md")
+          if ($actualNames.Count -ne $expected.Count) {
+            throw "zip 文件数不符（只应有 exe + README）：$($actualNames -join ', ')"
+          }
+          foreach ($name in $expected) {
+            if ($actualNames -notcontains $name) {
+              throw "zip 内缺少 $name：$($actualNames -join ', ')"
+            }
+          }
+
+          $hashFile = "release/$zipName.sha256.txt"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          "$hash  $zipName" | Out-File $hashFile -Encoding utf8
+
+          "ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HASH=$hashFile" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: 创建 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $titleFile = "release/notes/$($env:TAG).title.txt"
+          $notesFile = "release/notes/$($env:TAG).md"
+          $title = (Get-Content $titleFile |
+            Where-Object { $_.Trim() -ne "" } |
+            Select-Object -First 1).Trim()
+
+          $url = gh release create $env:TAG $env:ZIP $env:HASH `
+            --verify-tag `
+            --title "$title" `
+            --notes-file $notesFile
+
+          "Release: $url" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

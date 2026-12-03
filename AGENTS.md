@@ -211,45 +211,124 @@ y.problems.md     # 问题与远期改进备忘录（只增不删、编号递增
 - **type 全集**（conventional 风格）：`feat` 新功能 / `fix` 修复 / `refactor` 重构（行为不变）/ `perf` 性能 / `docs` 文档 / `test` 测试 / `style` 格式 / `build` 构建依赖 / `ci` CI / `chore` 杂项 / `revert` 回滚
 - **正文**（默认必写，仅 docs/style 微调可省）：`- ` 列表逐条"具体做了什么"，每条一个功能块、一行自然中文、≤ 100 字符；体例＝`主题：内容（细节；细节）`，同主题多细节用 `；` 分隔。样例：`- 计时状态机：Idle/Running/Paused 三态 + start/pause/resume/total 四操作（暂停继承累计、时间源可注入）`
 - **禁止项**：内部编号（PL001.1/FIX001.2 等任务编号）、验证/回归数字（如"全量回归 506 项通过"）、英文混排描述
+- **记账项不进正文**：版本推进（`core/Cargo.toml`、README 徽章、下载链接）与文档同步 / 归档（发布章节、计划与审计附录、任务清单）不单独成条、不写进提交正文；正文只写功能与修复本身，版本号由标题承载
 - **轮次禁令**：提交标题与正文严禁出现“第几轮”“本轮”“第 N 轮审计”等轮次描述；只写具体改动、范围与影响，不写轮次背景或过程叙事
 - **提交范围**：一个版本的所有连带改动一次提交（源码 + 配置 + 文档同步）
 - **GitHub 身份与远程**：远程 `git@takechance:pyapple12/CapsuleTODO.git`（SSH 别名 `takechance` = pyapple12 账号，密钥 id_b_takechance，经 socks5 127.0.0.1:10808）；仓库级身份 `git config user.name pyapple12` + `user.email takechance_bao@188.com`（覆盖全局 YiYi 身份，与系列同款做法）
 - **流程**：每次提交前 AI 必须 `git status` + `git diff`（含 `--stat`）核对改动范围无误，再草拟完整 commit 内容（add 清单 + 标题 + 正文）交用户确认；用户审阅后自行执行 `git add`/`git commit`/`git push`（AI 不执行任何 git 写操作）
 
-## 发布注意事项（Release 流程，2026-10-10 定案）
+## 发布注意事项（Release 流程，2026-10-10 定案；2026-12-01 自动发版更新）
 
-> 目标：绿色单 exe 发版一条龙（改说明 → 建 exe → 打包 → GitHub Release），下次照此执行。**发布动作（建 tag / Release）由用户执行**。
+> 目标：绿色单 exe 发版一条龙。**默认走自动发版：推送 tag 后由 GitHub Actions 构建、压缩并创建 Release**；本机只负责代码、文档、commit 与 tag。`release/notes/` 下的标题与正文是发布输入，workflow 只消费，不生成文案。手工打包 / 上传仅作为 workflow 故障时的回退路径。
 
 ### 命名与口径
 
-- **tag 与 Release 标题 = 三段式** `CapsuleTODO V<X.Y.Z> —— <主功能摘要>`（如 `CapsuleTODO V0.2.2 —— 图片气泡与笔记红点`）；**不再用四段 R**（R 只进 commit 标题，见 Commit 提交规范）
-- **资产名** `CapsuleTODO_v<X.Y.Z>_win_x64.zip`（zip 内 `capsule-todo.exe` + `README.md`，根目录平铺，不带 `configs/`、`data/`）
-- **Release 正文与 `release/README.md` 均中英双语**：先**整段中文**、再**整段英文**（不逐段对照）
-- **Release 正文结构**：🚀 更新内容（✨ 新特性 / 🐛 修复 / 📝 说明）+ 对应英文段；**「修复」从 `git diff <上个tag>..HEAD` 全量提取**（不止显眼项）、每条一句话
-- **README 双口径**（沿版本双轨）：徽章 = 代码版本（随 `Cargo.toml` 即时推进）；下载链接 = 实际发布产物（**发版后才改**，提前改 = 指向不存在文件 404）
-- `release/README.md` = 随包使用说明（入库、版本化）；脚注版本号随发版更新
+- **tag**：`v<X.Y.Z>`（三段式，如 `v0.2.5`）；annotated tag。
+- **Release 标题**：读取 `release/notes/v<X.Y.Z>.title.txt`，单行 `CapsuleTODO V<X.Y.Z> —— <主功能摘要>`；不得写四段 R。
+- **Release 正文**：读取 `release/notes/v<X.Y.Z>.md`；中英双语，先整段中文、再整段英文；**不得含 H1**，从 `## 🚀 更新内容` 开始，避免与 Release 页面标题重复。
+- **资产名**：`CapsuleTODO_v<X.Y.Z>_win_x64.zip`；zip 内仅 `capsule-todo.exe` + `README.md`，根目录平铺，不带 `configs/`、`data/`。
+- **Release 正文结构**：🚀 更新内容（✨ 新特性 / 🛠️ 优化 / 🐛 修复 / 📝 说明）+ 对应英文段；「修复」从 `git diff <上个tag>..HEAD` 全量提取，每条一句话；没有的小节直接删掉，不留空标题。
+- **README 双口径**（沿版本双轨）：徽章 = 代码版本（随 `Cargo.toml` 即时推进）；下载链接 = 实际发布产物。默认严格双轨——Release 成功后再改链接；若提前改，必须在提交说明中注明预期短暂 404。
+- **版本双轨**：`core/Cargo.toml` 只存三段 `0.2.5`；提交标题与对外文本用四段 `V0.2.5.1`（R=1）；tag 用三段 `v0.2.5`。
 
-### 发布流程（顺序）
+### Release 输入文件写法
 
-1. **改说明文件**：`release/README.md`（补新功能 + 更新日志 + 脚注版本）、`README.md`（徽章 + 双语下载链接 + 功能亮点）
-2. **全量门禁**：`cargo fmt --check` / `clippy -D warnings` / `cargo test` / `cargo doc --no-deps` / `vue-tsc` + `vite build` / `prettier`
-3. **提交并推送**（一条提交带齐源码 + 配置 + 文档同步）
-4. **构建发布 exe**：`npm run tauri build -- --no-bundle`（`--no-bundle` 免安装器，只要绿色单 exe；`beforeBuildCommand` 自动重编前端）
-5. **拷 exe 入 `release/`**：`core/target/release/capsule-todo.exe` → `release/capsule-todo.exe`
-6. **打 zip**：`Compress-Archive -Path release/capsule-todo.exe,release/README.md -DestinationPath release/CapsuleTODO_v<X.Y.Z>_win_x64.zip -Force`（**直接用 `release/` 打包，不另建 staging**）
-7. **打 tag**：`git tag -a v<X.Y.Z> -m "CapsuleTODO V<X.Y.Z>——<摘要>"` + `git push origin v<X.Y.Z>`（annotated，沿 v0.2.0/v0.2.1 惯例）
-8. **建 GitHub Release**：挂 zip 资产，标题/正文按上面口径
-9. **发布自查**：Release 页标题 / 资产名 / 下载链接 404 核对；`README.md` 徽章与链接口径
+每次发版新增两个入库文件：
+
+- `release/notes/v<X.Y.Z>.title.txt`：单行标题，例如
+  `CapsuleTODO V0.2.5 —— 详情跨块 Ctrl+X 剪切`
+- `release/notes/v<X.Y.Z>.md`：Release 正文，中英双语，**不得含 H1**，中文段示例：
+
+```markdown
+## 🚀 更新内容
+
+### ✨ 新特性
+
+- ...
+
+### 🛠️ 优化
+
+- ...
+
+### 🐛 修复
+
+- ...
+
+### 📝 说明
+
+- Windows 10 / 11（64 位），绿色单文件 exe，无需安装、不写注册表；
+- 升级保留原有 `configs\` 与 `data\` 数据；建议升级前先备份这两个文件夹。
+
+---
+
+## English
+
+## 🚀 What's New
+
+### ✨ New
+
+- ...
+
+### 🛠️ Improved
+
+- ...
+
+### 🐛 Fixed
+
+- ...
+
+### 📝 Notes
+
+- Windows 10 / 11 x64; portable single exe, no installer and no registry writes;
+- Existing `configs\` and `data\` data is preserved on upgrade; back them up first.
+```
+
+- 没有的小节直接删除；标题文件只允许一行，不得写 `#`。
+- `release/README.md` 仍是随 zip 分发的使用说明：发版前更新版本脚注与中英更新日志，zip 只收这份 `README.md`，不收 `release/notes/`。
+
+### 自动发版（主路径，tag 触发）
+
+1. **改代码 + 测试**：功能 / 修复完成，相关测试通过。
+2. **推进版本**：`core/Cargo.toml` 三段版本改为目标版本；`core/Cargo.lock` 随 cargo 自动更新。
+3. **更新随包文档**：`release/README.md` 补版本脚注与中英更新日志；`README.md` 更新徽章，下载链接按上面的双轨口径处理。
+4. **生成 Release 输入**（必须入库）：`release/notes/v<X.Y.Z>.title.txt` 与 `release/notes/v<X.Y.Z>.md`。
+5. **全量门禁**：`cargo fmt --check` / clippy（默认与 dev-diag，`-D warnings`）/ `cargo test`（默认与 dev-diag）/ `cargo doc --no-deps` / `cargo check --release --locked` / `npm test` / `npm run build` / `npm run build:diag` / prettier / `git diff --check`。
+6. **提交并推送**：源码 + Cargo 版本 + README + release/README + release/notes 一次提交；`git push origin main`。
+7. **打 tag 并推送**：`git tag -a v<X.Y.Z> -m "CapsuleTODO V<X.Y.Z> —— <摘要>"` + `git push origin v<X.Y.Z>`；tag 必须指向含最终文档的提交。
+8. **GitHub Actions 自动执行**（`.github/workflows/release.yml`）：
+   - 触发：`push` tag `v*`；或 Actions → Release → Run workflow（输入已存在的 tag）；
+   - 运行于 `windows-latest`，使用内置 `GITHUB_TOKEN`（`permissions: contents: write`），不需要个人 PAT；
+   - 校验 tag 与 `core/Cargo.toml` 版本一致、title / notes 文件存在且标题单行；
+   - `npm ci` → `npm run tauri build -- --no-bundle`；
+   - 校验 exe 文件版本；
+   - 复制 exe 到 `release/`，打包 `CapsuleTODO_v<X.Y.Z>_win_x64.zip`，生成 SHA256；
+   - 用 title 文件作标题、notes 文件作正文，创建 Release 并上传 zip + SHA256。
+9. **发布后核对**：Release 标题 / 正文 / 资产名 / 下载链接无 404；若 README 下载链接采用严格双轨，补一条 docs 提交更新链接；关闭相关 Issue。
+
+### 手工回退（仅 workflow 故障时）
+
+1. 按自动流程完成版本、文档、notes、门禁、commit。
+2. 打 tag 并推送。
+3. 本机停止运行实例后构建：`npm run tauri build -- --no-bundle`。
+4. `core/target/release/capsule-todo.exe` → `release/capsule-todo.exe`。
+5. 用 `release/capsule-todo.exe` + `release/README.md` 打 `CapsuleTODO_v<X.Y.Z>_win_x64.zip`。
+6. 用 `release/notes/v<X.Y.Z>.title.txt` 作标题、`.md` 作正文，手动创建 GitHub Release 并上传 zip。
+7. 发布后核对并记录 workflow 故障原因；修好后恢复自动路径。
 
 ### 注意点（坑）
 
-- **`release/*.exe`、`release/*.zip` 已 gitignore**（二进制不入库）；仅 `release/README.md` 入库
-- **`--no-bundle` 必加**：默认会跑 Windows 安装器打包（NSIS/MSI），绿色单 exe 分发不需要
-- **构建前停运行实例**：exe 被占用时 cargo 无法覆盖产物（os error 5）
-- **图标**（PATCH002.59）：`core/icons/` 需五个 PNG + `icon.ico`（共六文件：`32x32.png` / `64x64.png` / `128x128.png` / `128x128@2x.png` / `icon.ico` / `icon.png`）并与 `tauri.conf.json` 的 `bundle.icon` 同步；**`icon.ico` 的目录首帧必须是"大帧"（≥48，现为 64）**——Tauri 只把首帧当窗口图标且只塞 `ICON_SMALL`，首帧小时任务栏 / Alt+Tab 只能放大它 ⇒ 发糊（运行时另有 `window_icon.rs` 按系统尺寸取帧兜底，两者互为保险）；生成 / 改图标走 **`core/icons/mk-icons.ps1`**（**已入库**，其第 4 步直读目录首帧断言），别用会重排帧序的工具；**⚠️ 该脚本当前不能复现入库画**（`source.png` 重采样与六个图标文件实测有差异）⇒ 重生成前先目测确认设计源
-- **tag 必须指向含最终文档的提交**：先提交文档再打 tag（tag 钉住发布点）
-- **gh 发布权限**：本机 `gh` 登录账号对 `pyapple12/CapsuleTODO` 仅读权限（`viewerPermission: READ`）——`gh release create` 会 403；Release 由用户手动发布，或先切到有写权限的账号 / `GH_TOKEN`
-- **修复项全量**：Release 的「修复」从 `git diff` 逐条核对，不漏（V0.2.2 共 11 条）
+- **`.temp/` 是 gitignore 的**：Release 文案必须放 `release/notes/` 并提交；`.temp` 只能放草稿，CI 看不到。
+- **Release 正文不得再写 H1**：GitHub 已用 Release 标题作页面一级标题；正文从 `##` 开始，否则出现两个标题。
+- **tag 必须指向含最终文档的提交**：先提交 docs / notes 再打 tag；workflow 会校验 tag 与 Cargo 版本一致。
+- **`--no-bundle` 必加**：默认会跑 Windows 安装器打包（NSIS/MSI），绿色单 exe 分发不需要。
+- **`release/*.exe`、`release/*.zip` 已 gitignore**：二进制不入库，只有 `release/README.md` 与 `release/notes/*` 入库。
+- **本地手动发布用 `GH_TOKEN`**：本机 `gh` 默认账号只读；需要手动创建 Release 时使用 pyapple12 的 Token，且不得写入仓库或 workflow。CI 使用内置 `GITHUB_TOKEN`。
+- **Release 已存在会失败**：同版本重复触发不会覆盖；改版本或先处理旧 Release。
+- **draft 选项**：如需发布前人工复核，在 workflow 的 `gh release create` 加 `--draft`；默认直接公开。
+- **构建前停运行实例**：本地回退构建时 exe 被占用会导致覆盖失败（os error 5）。
+- **图标**（PATCH002.59）：`core/icons/` 需五个 PNG + `icon.ico`（共六文件：`32x32.png` / `64x64.png` / `128x128.png` / `128x128@2x.png` / `icon.ico` / `icon.png`）并与 `tauri.conf.json` 的 `bundle.icon` 同步；`icon.ico` 目录首帧必须是"大帧"（≥48，现为 64），否则任务栏 / Alt+Tab 发糊；生成 / 改图标走 `core/icons/mk-icons.ps1`，其第 4 步直读目录首帧断言；该脚本当前不能复现入库画（`source.png` 重采样与图标文件有差异）⇒ 重生成前先目测确认设计源。
+- **无代码签名**：自动发布不解决 SmartScreen / 杀软误报；Release 说明与 README 仍需保留"未签名、开源可核对"的口径。
+- **发布资产不含 `configs/`、`data/`**：zip 只放 exe 与 README；用户数据不入包。
 
 ## 分支处理（UI 大改，沿 CapsulePulse 系列）
 
