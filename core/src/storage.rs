@@ -1,11 +1,12 @@
-//! SQLite 存储层：**四表** `todos` / `bubbles` / `whiteboard` / `note_blocks`
-//! 增删改查（全参数化绑定，禁 SQL 拼接），含气泡去重裁决（add_bubble 重复文本返回
-//! Duplicate 不入库，PL015.5）。
+//! SQLite 存储层（PL028 三域块模型）：**`todos` 清单 + `bubbles` 气泡薄壳 + `blocks`
+//! 多态块表**增删改查（全参数化绑定，禁 SQL 拼接）。清单详情 / 气泡 / 白板三域共用
+//! `blocks(owner_kind, owner_id, sort_order, …)`，所有块 SQL 强制 owner 双条件；
+//! 图片按 owner 前缀落盘（note_ / bubble_ / board_），域内引用计数，不做跨域去重。
 //! 单一事实源 = db（PL002 定案）：操作即落库，list 排序 = 未完成在前按 sort_order
 //! 升序（拖拽序），id 兜底。
-//! 迁移链：todos 补齐 created_at/done_at/sort_order（`todos.note` 已由
-//! `note_blocks` 块模型取代并退役）；bubbles 补齐 sort_order/kind/image_file/
-//! image_hash/image_source；`note_blocks` 补齐 source_url/deleted_at 与查询索引。
+//! 迁移链（PL028）：`note_blocks` → `blocks(owner='note')`、`bubbles` 内容 →
+//! `blocks(owner='bubble')`、`whiteboard.content` → `blocks(owner='board')`；
+//! 迁移事务化 + 幂等 + 迁移前备份 `todo.db` + 计数日志；完成后旧表/旧列全 DROP。
 //! 时间源注入（NowFn 默认系统时钟，测试注入固定值零真实等待）。
 
 use std::collections::{HashMap, HashSet};
@@ -16,8 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension};
 use thiserror::Error;
 
-use crate::bubble::BubbleItem;
-use crate::todo::{NoteBlock, NoteBlockKind, TodoItem};
+use crate::block::{Block, BlockKind, BlockOwner, BOARD_OWNER_ID};
+use crate::bubble::{image_placeholder, BubbleItem, BubbleKind};
+use crate::todo::TodoItem;
 
 // FIX017.5 / N-3：测试专用引用查询计数（线程本地，避免并行测试串扰）。
 #[cfg(test)]
@@ -35,12 +37,42 @@ fn note_ref_query_calls() -> usize {
     NOTE_REF_QUERY_CALLS.with(std::cell::Cell::get)
 }
 
-/// 远端图下载占位文案（PATCH002.76）：与前端 `DetailOverlay.vue` 的
+/// 远端图下载占位文案（PATCH002.76 / PL028 三域共用）：与前端 `BlockEditor.vue` 的
 /// `PENDING_IMAGE_TEXT` 同源——**改一处必须同步**。占位块是文本块，原 URL 存
-/// `note_blocks.source_url`；成功后原位升格图块，失败/启动清扫时换成 URL 文本。
-pub const PENDING_NOTE_IMAGE_TEXT: &str = "🖼 下载中…";
+/// `blocks.source_url`；成功后原位升格图块，失败/启动清扫时换成 URL 文本。
+pub const PENDING_IMAGE_TEXT: &str = "🖼 下载中…";
 /// FIX018.6：启动降级时无 source_url 的孤儿占位使用的短文本（不再伪装“下载中”）。
-pub const DEGRADED_NOTE_IMAGE_TEXT: &str = "🖼 图片";
+pub const DEGRADED_IMAGE_TEXT: &str = "🖼 图片";
+
+/// 纯文本按行拆块（PL028 迁移与气泡纯文本捕获共用）：剥 `\r`；前导空行丢弃、
+/// 连续空行合并（沿 PL027 note 迁移口径）；超出块数上限的余量并到最后一块（空格
+/// 连接，保持文本块单行不变量）。空内容或全空行 → 一个空文本块（至少一个文本块）。
+pub(crate) fn split_text_into_block_texts(text: &str, max_blocks: usize) -> Vec<String> {
+    let max_blocks = max_blocks.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut prev_blank = true;
+    for source in text.split('\n') {
+        let line = source.trim_end_matches('\r');
+        let blank = line.trim().is_empty();
+        if blank && prev_blank {
+            continue;
+        }
+        if out.len() >= max_blocks {
+            let Some(last) = out.last_mut() else { continue };
+            if !last.is_empty() && !line.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(line);
+        } else {
+            out.push(line.to_string());
+        }
+        prev_blank = blank;
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
 
 /// FIX018.5：预览校验缓存条目；键 = 绝对路径，值 = 文件长度/修改时间/可用性。
 #[derive(Clone, Copy)]
@@ -114,6 +146,9 @@ pub enum StorageError {
     /// 图片相对路径非法（空串 / 目录穿越 / 绝对路径——禁止据此删除文件）
     #[error("图片相对路径非法：{0}")]
     InvalidImagePath(String),
+    /// 旧库迁移需要图片目录（存量气泡 BLOB 落盘），但打开通道未提供
+    #[error("旧库迁移需要图片目录：{0}")]
+    MigrationNeedsImages(String),
 }
 
 /// 时间源（注入可测：默认系统时钟 epoch 毫秒；测试注入固定值）
@@ -125,6 +160,58 @@ pub fn system_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 表列名集合（PRAGMA table_info；只接受内部字面量表名）。
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, StorageError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .collect();
+    Ok(cols)
+}
+
+/// 旧库探测（**迁移前**、独立短连接）：note_blocks / whiteboard 表或 bubbles 内容列 /
+/// todos.note 列任一存在即视为需要备份与迁移。探测失败按"无旧 schema"处理——
+/// 真正的打开错误由随后 `Connection::open` 严格上抛。
+fn db_has_legacy_schema(path: &Path) -> bool {
+    let Ok(conn) = Connection::open(path) else {
+        return false;
+    };
+    let table_exists = |table: &str| -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count > 0)
+        .unwrap_or(false)
+    };
+    table_exists("note_blocks")
+        || table_exists("whiteboard")
+        || table_columns(&conn, "todos")
+            .map(|cols| cols.contains("note"))
+            .unwrap_or(false)
+        || table_columns(&conn, "bubbles")
+            .map(|cols| cols.contains("text"))
+            .unwrap_or(false)
+}
+
+/// 迁移前备份 `todo.db`：同目录 `todo.db.bak-{stamp}`（撞名追加序号）。
+/// 备份失败严格报错——不得在无备份的情况下改写用户库。
+fn backup_before_migration(path: &Path) -> Result<PathBuf, StorageError> {
+    let stamp = crate::util::local_stamp();
+    let mut backup = path.with_file_name(format!("todo.db.bak-{stamp}"));
+    let mut seq = 1u32;
+    while backup.exists() {
+        backup = path.with_file_name(format!("todo.db.bak-{stamp}-{seq}"));
+        seq += 1;
+    }
+    std::fs::copy(path, &backup)?;
+    crate::diag::warn_diag(&format!("PL028 迁移前已备份数据库：{}", backup.display()));
+    Ok(backup)
 }
 
 /// FNV-1a 64 位内容哈希（hex 16 位）：图片去重判据（PL025，零新依赖手写）
@@ -151,10 +238,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    let result = (|| {
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, path)
-    })();
+    let result = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     } else {
@@ -262,9 +346,11 @@ pub(crate) struct PreparedImageFile {
     pub folder: String,
 }
 
-/// FIX017.5：锁外准备一张详情图：唯一文件夹 + 原图 + 原子预览。
-/// 调用方负责在 DB 事务成功后保留、失败时 `cleanup_prepared_image`.
-pub(crate) fn prepare_note_image_file(
+/// FIX017.5 / PL028：锁外准备一张块图（owner 决定落盘前缀：note_ / bubble_ / board_）：
+/// 唯一文件夹 + 原图 + 原子预览。调用方负责在 DB 事务成功后保留、失败时
+/// `cleanup_prepared_image`。
+pub(crate) fn prepare_owner_image_file(
+    owner: BlockOwner,
     images_dir: &Path,
     bytes: &[u8],
     orig_name: Option<&str>,
@@ -272,7 +358,8 @@ pub(crate) fn prepare_note_image_file(
     preview: Option<&[u8]>,
 ) -> Result<PreparedImageFile, StorageError> {
     let hash = fnv1a_hex(bytes);
-    let folder = next_seq_folder(images_dir, "note", stamp)?;
+    let prefix = owner.image_prefix().trim_end_matches('_');
+    let folder = next_seq_folder(images_dir, prefix, stamp)?;
     let seq = folder.rsplit('_').next().unwrap_or("1");
     let inner = image_inner_name(orig_name, stamp, seq);
     let dir = images_dir.join(&folder);
@@ -282,7 +369,7 @@ pub(crate) fn prepare_note_image_file(
     }
     if let Some(preview) = preview {
         if let Err(err) = write_atomic(&dir.join("preview.png"), preview) {
-            crate::diag::warn_diag(&format!("详情图预览写入失败（降级用原图）：{err}"));
+            crate::diag::warn_diag(&format!("块图预览写入失败（降级用原图）：{err}"));
         }
     }
     Ok(PreparedImageFile {
@@ -301,40 +388,13 @@ pub(crate) fn cleanup_prepared_image(images_dir: &Path, prepared: &PreparedImage
     }
 }
 
-/// FIX017.5：锁外准备一张气泡图：唯一文件夹 + 原图 + 原子预览。
-pub(crate) fn prepare_bubble_image_file(
-    images_dir: &Path,
-    bytes: &[u8],
-    orig_name: Option<&str>,
-    stamp: &str,
-    preview: Option<&[u8]>,
-) -> Result<PreparedImageFile, StorageError> {
-    let hash = fnv1a_hex(bytes);
-    let folder = next_seq_folder(images_dir, "bubble", stamp)?;
-    let seq = folder.rsplit('_').next().unwrap_or("1");
-    let inner = image_inner_name(orig_name, stamp, seq);
-    let dir = images_dir.join(&folder);
-    if let Err(err) = std::fs::write(dir.join(&inner), bytes) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(err.into());
-    }
-    if let Some(preview) = preview {
-        if let Err(err) = write_atomic(&dir.join("preview.png"), preview) {
-            crate::diag::warn_diag(&format!("气泡图预览写入失败（降级用原图）：{err}"));
-        }
-    }
-    Ok(PreparedImageFile {
-        hash,
-        rel: format!("{folder}/{inner}"),
-        folder,
-    })
-}
-
 /// FIX017.5：与 parts 对齐的 (hash, rel) 列表。
 pub(crate) type PreparedPartFiles = Vec<Option<(String, String)>>;
 
-/// FIX017.5：锁外准备多段粘贴的全部图片；返回与 parts 对齐的 (hash, rel) 和本次新建文件夹。
-pub(crate) fn prepare_note_parts_files(
+/// FIX017.5 / PL028：锁外准备多段粘贴的全部图片（owner 决定落盘前缀）；
+/// 返回与 parts 对齐的 (hash, rel) 和本次新建文件夹。
+pub(crate) fn prepare_block_parts_files(
+    owner: BlockOwner,
     images_dir: &Path,
     parts: &[NotePastePart],
     stamp: &str,
@@ -362,7 +422,8 @@ pub(crate) fn prepare_note_parts_files(
                     );
                     (hash.clone(), rel.clone())
                 } else {
-                    let file = match prepare_note_image_file(
+                    let file = match prepare_owner_image_file(
+                        owner,
                         images_dir,
                         bytes,
                         orig_name.as_deref(),
@@ -467,6 +528,19 @@ fn folder_of(rel: &str) -> String {
         .unwrap_or_else(|| rel.to_string())
 }
 
+/// 图片相对路径 → 去重文件夹列表（删除/软删收口共用，保稳定序）
+fn collect_folders(paths: &[String]) -> Vec<String> {
+    let mut folders = Vec::new();
+    let mut seen = HashSet::new();
+    for rel in paths {
+        let folder = folder_of(rel);
+        if seen.insert(folder.clone()) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
 /// FIX016.22：通用画像目录孤儿扫描（note_* / bubble_* 共用）。调用方负责提供
 /// 当前引用文件夹集合；只处理指定前缀，删除失败 best-effort 不阻断。
 pub(crate) fn sweep_orphan_image_folders(
@@ -502,11 +576,6 @@ pub(crate) fn sweep_orphan_image_folders(
     removed
 }
 
-/// 详情图孤儿扫描兼容入口。
-pub(crate) fn sweep_orphan_note_folders(images_dir: &Path, referenced: &HashSet<String>) -> usize {
-    sweep_orphan_image_folders(images_dir, "note_", referenced)
-}
-
 /// FIX014.16：原图内层名与固定预览名 `preview.png` 冲突时改用 `original.png`。
 /// 预览文件仍固定写 `preview.png`，`image_file` 始终指向真正的原图。
 fn image_inner_name(orig_name: Option<&str>, stamp: &str, seq: &str) -> String {
@@ -521,16 +590,6 @@ fn image_inner_name(orig_name: Option<&str>, stamp: &str, seq: &str) -> String {
     }
 }
 
-/// FIX014.15：图片落盘失败补偿——只删本次新建的文件夹，best-effort 不覆盖主错误。
-fn cleanup_image_folder(dir: &Path) {
-    if !dir.exists() {
-        return;
-    }
-    if let Err(err) = std::fs::remove_dir_all(dir) {
-        crate::diag::warn_diag(&format!("图片失败补偿删除目录失败：{err}"));
-    }
-}
-
 /// FIX014.17：文件夹名只允许单个正常路径段（禁止空串、`.`、`..`、分隔符、盘符）。
 pub(crate) fn is_safe_image_folder(name: &str, prefix: &str) -> bool {
     !name.is_empty()
@@ -540,6 +599,13 @@ pub(crate) fn is_safe_image_folder(name: &str, prefix: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains(':')
+}
+
+/// 由图片文件夹名前缀推断 owner（note_ / bubble_ / board_）；未知前缀 None。
+fn owner_of_image_folder(name: &str) -> Option<BlockOwner> {
+    [BlockOwner::Note, BlockOwner::Bubble, BlockOwner::Board]
+        .into_iter()
+        .find(|owner| is_safe_image_folder(name, owner.image_prefix()))
 }
 
 /// FIX014.17：详情 `image_file` 必须是安全的 `note_* / 文件名` 两段路径。
@@ -571,7 +637,7 @@ pub enum NotePastePart {
         /// 来源文件名（净化后作内层名；None = 截图式 `snap_…`）
         orig_name: Option<String>,
     },
-    /// 远端图占位段（PATCH002.76）：先落 `PENDING_NOTE_IMAGE_TEXT` 文本并记
+    /// 远端图占位段（PATCH002.76）：先落 `PENDING_IMAGE_TEXT` 文本并记
     /// `source_url`；后台成功原位升格图块，失败/启动清扫换成 URL 文本。
     /// **末块/至少一个文本块不变量按图段对待**（升级后不能再占文本块名额）。
     PendingImage {
@@ -592,15 +658,35 @@ impl Storage {
         (self.now)()
     }
 
-    /// 打开（或创建）库文件：父目录缺失自建，并确保表结构就位（系统时钟）
+    /// 打开（或创建）库文件：父目录缺失自建，并确保表结构就位（系统时钟）。
+    /// 旧库迁移需要图片目录时走 [`Storage::open_with_images`]（存量气泡 BLOB 落盘）。
     pub fn open(path: &Path) -> Result<Self, StorageError> {
-        Self::open_with_now(path, Arc::new(system_now))
+        Self::open_with_now_and_images(path, Arc::new(system_now), None)
+    }
+
+    /// 生产打开入口（PL028）：同时提供图片目录，供旧库 `bubbles.image` BLOB 落盘迁移。
+    pub fn open_with_images(path: &Path, images_dir: &Path) -> Result<Self, StorageError> {
+        Self::open_with_now_and_images(path, Arc::new(system_now), Some(images_dir))
     }
 
     /// 打开并注入时间源（测试通道；生产走 open）
     pub fn open_with_now(path: &Path, now: NowFn) -> Result<Self, StorageError> {
+        Self::open_with_now_and_images(path, now, None)
+    }
+
+    /// 打开核心：迁移前探测旧 schema 并备份 `todo.db`（有旧表/旧列才备份）；
+    /// 迁移事务化，失败不留下半迁移状态；启动时把上次未完成的“下载中…”占位降级为 URL。
+    pub fn open_with_now_and_images(
+        path: &Path,
+        now: NowFn,
+        images_dir: Option<&Path>,
+    ) -> Result<Self, StorageError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
+        }
+        // 备份必须在任何写入之前：先用短连接探测旧 schema，再拷贝库文件。
+        if path.is_file() && db_has_legacy_schema(path) {
+            backup_before_migration(path)?;
         }
         let conn = Connection::open(path)?;
         // PATCH002.66：写库快速失败（对齐 CapsulePulse PATCH005.14）——默认 5s 忙等
@@ -608,10 +694,10 @@ impl Storage {
         // 归零不误伤；外部第二写者/锁冲突立即 `SQLITE_BUSY`，UI 立即出错误行。
         conn.busy_timeout(std::time::Duration::from_millis(0))?;
         let storage = Self { conn, now };
-        storage.init()?;
+        storage.init_with_images(images_dir)?;
         // PATCH002.76：上次进程退出时仍在“下载中…”的占位块 → 启动时降级为 URL
-        // （不做续传；失败态与占位同源，用户可见且可编辑）
-        match storage.degrade_pending_note_images() {
+        // （不做续传；失败态与占位同源，用户可见且可编辑；PL028 三域统一处理）
+        match storage.degrade_pending_images() {
             Ok(0) => {}
             Ok(count) => crate::diag::warn_diag(&format!(
                 "启动清理未完成图片下载占位：{count} 块已降级为 URL"
@@ -638,13 +724,19 @@ impl Storage {
         Ok(storage)
     }
 
+    /// 建表（幂等）+ 迁移入口（不带图片目录：内存库 / 无 BLOB 旧库）。
+    pub fn init(&self) -> Result<(), StorageError> {
+        self.init_with_images(None)
+    }
+
     /// 建表（幂等：CREATE TABLE IF NOT EXISTS）+ 迁移：
     /// - `todos`：补齐 created_at/done_at/sort_order（note 列已退役）；
-    /// - `bubbles`：补齐 sort_order/kind/image_file/image_hash/image_source；
-    /// - `note_blocks`：补齐 source_url/deleted_at 与 todo/order、image_file 索引。
+    /// - `bubbles`：**薄壳** `id`/`sort_order`（旧库内容列由迁移搬到 blocks 后 DROP）；
+    /// - `blocks`：三域多态块表 + `(owner_kind, owner_id, sort_order)` / image 索引；
+    /// - 旧 `note_blocks` / `whiteboard` 表迁完后 DROP。
     ///
-    /// 新库与旧库都汇合到同一套 `migrate*` 函数。
-    pub fn init(&self) -> Result<(), StorageError> {
+    /// 新库与旧库都汇合到同一套 `migrate*` 函数；迁移整体事务化。
+    fn init_with_images(&self, images_dir: Option<&Path>) -> Result<(), StorageError> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS todos (
                 id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -652,39 +744,37 @@ impl Storage {
                 done INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS bubbles (
-                id   INTEGER PRIMARY KEY AUTOINCREMENT,
-                text TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS whiteboard (
-                id      INTEGER PRIMARY KEY CHECK (id = 1),
-                content TEXT NOT NULL DEFAULT ''
-            );
-            CREATE TABLE IF NOT EXISTS note_blocks (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                todo_id    INTEGER NOT NULL,
-                sort_order INTEGER NOT NULL,
-                kind       TEXT NOT NULL DEFAULT 'text',
-                text       TEXT NOT NULL DEFAULT '',
-                image_hash TEXT,
-                image_file TEXT,
-                source_url TEXT,
-                deleted_at INTEGER
-            );",
+                sort_order INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS blocks (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_kind   TEXT NOT NULL,
+                owner_id     INTEGER NOT NULL,
+                sort_order   INTEGER NOT NULL,
+                kind         TEXT NOT NULL DEFAULT 'text',
+                text         TEXT NOT NULL DEFAULT '',
+                image_hash   TEXT,
+                image_file   TEXT,
+                image_origin TEXT,
+                source_url   TEXT,
+                deleted_at   INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_blocks_owner_order
+                ON blocks(owner_kind, owner_id, sort_order);
+            CREATE INDEX IF NOT EXISTS idx_blocks_image_file
+                ON blocks(image_file);
+            CREATE INDEX IF NOT EXISTS idx_blocks_image_hash
+                ON blocks(image_hash);",
         )?;
-        self.migrate()?;
+        self.migrate(images_dir)?;
         Ok(())
     }
 
-    /// 探测表的列名集合（PRAGMA table_info 收敛：migrate/migrate_sort_order 三处
-    /// 共用的幂等前置判定；table 仅内部字面量传入，无外部注入面）
+    /// 探测表的列名集合（PRAGMA table_info 收敛：迁移幂等前置判定；table 仅内部
+    /// 字面量传入，无外部注入面）
     fn column_set(&self, table: &str) -> Result<std::collections::HashSet<String>, StorageError> {
-        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
-        let cols: std::collections::HashSet<String> = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .collect();
-        Ok(cols)
+        table_columns(&self.conn, table)
     }
 
     /// FIX014.42：统一提交当前事务。COMMIT 失败时 SQLite 可能仍保留打开的事务，
@@ -701,12 +791,74 @@ impl Storage {
         }
     }
 
-    /// PL010 数据迁移：todos 补 created_at/done_at 两列（幂等——先探列再 ALTER；
-    /// **PL027 起 note 列不再新建**：其语义已由 note_blocks 块模型取代，见
-    /// `migrate_note_to_blocks` + `drop_note_column`）。存量回填语义：created_at/done_at
-    /// = NULL（不模拟历史时间，龄期裁决对 NULL 恒无提醒）。新库建表后同样走本函数补齐
-    /// （建表语句保持 V0.1.1 原样，让"旧 schema → 迁移"路径与新库路径汇合同一份代码）
-    fn migrate(&self) -> Result<(), StorageError> {
+    /// PL010/PL028 数据迁移入口（整体事务化）：todos 补列 → 旧 `todos.note` 拆块 →
+    /// `note_blocks` → `blocks(owner='note')` → `bubbles` 内容 → `blocks(owner='bubble')`
+    /// → `whiteboard.content` → `blocks(owner='board')`。每个子迁移按表/列存在幂等；
+    /// 旧表/旧列在迁完后 DROP（不留半迁移状态）。迁移计数落诊断日志。
+    ///
+    /// `images_dir` 仅旧 `bubbles.image` BLOB 落盘需要；缺省且遇到 BLOB 时严格报错
+    /// （生产 `open_with_images` 必传）。
+    fn migrate(&self, images_dir: Option<&Path>) -> Result<(), StorageError> {
+        let legacy = self.has_legacy_schema()?;
+        self.conn.execute_batch("BEGIN")?;
+        let result = (|| -> Result<(usize, usize, usize), StorageError> {
+            self.migrate_todo_columns()?;
+            self.migrate_sort_order()?;
+            let mut note_count = 0usize;
+            // 先迁旧 note_blocks（若存在），再把 todos.note 单列按行拆块——顺序不可反：
+            // 反了会给已有 note_blocks 的 todo 先补一个空块，造成重复。
+            if let Some(count) = self.migrate_note_blocks_table()? {
+                note_count += count;
+            }
+            note_count += self.migrate_todo_note_column()?;
+            let bubble_count = self.migrate_bubbles_table(images_dir)?.unwrap_or_default();
+            let board_count = self.migrate_whiteboard_table()?.unwrap_or_default();
+            Ok((note_count, bubble_count, board_count))
+        })();
+        match result {
+            Ok((note_count, bubble_count, board_count)) => {
+                self.commit_transaction("块模型迁移")?;
+                if legacy {
+                    crate::diag::warn_diag(&format!(
+                        "PL028 块迁移完成：note {note_count} / bubble {bubble_count} / \
+                         board {board_count} 块；旧表/旧列已退役"
+                    ));
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
+                    crate::diag::warn_diag(&format!("块模型迁移回滚失败：{rollback}"));
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// 是否存在旧块 schema（note_blocks / whiteboard 表，或 bubbles 内容列，
+    /// 或 todos.note 列）——备份判定与迁移日志依据。
+    fn has_legacy_schema(&self) -> Result<bool, StorageError> {
+        if self.table_exists("note_blocks")?
+            || self.table_exists("whiteboard")?
+            || self.column_set("todos")?.contains("note")
+        {
+            return Ok(true);
+        }
+        Ok(self.column_set("bubbles")?.contains("text"))
+    }
+
+    /// 表是否存在（sqlite_master 探测；表名仅内部字面量传入）
+    fn table_exists(&self, table: &str) -> Result<bool, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// PL010 数据迁移：todos 补 created_at/done_at 两列（幂等；NULL = 不模拟历史时间）。
+    fn migrate_todo_columns(&self) -> Result<(), StorageError> {
         let existing = self.column_set("todos")?;
         if !existing.contains("created_at") {
             self.conn
@@ -716,14 +868,6 @@ impl Storage {
             self.conn
                 .execute("ALTER TABLE todos ADD COLUMN done_at INTEGER", [])?;
         }
-        self.migrate_sort_order()?;
-        self.migrate_bubble_kind()?;
-        self.migrate_bubble_image_file()?;
-        self.migrate_note_to_blocks()?;
-        self.migrate_note_source_url()?;
-        self.migrate_note_soft_delete()?;
-        self.migrate_note_indexes()?;
-        self.drop_note_column()?;
         Ok(())
     }
 
@@ -763,196 +907,248 @@ impl Storage {
         Ok(())
     }
 
-    /// PL024 数据迁移：bubbles 补 kind 列（幂等——先探列再 ALTER，沿 PL013 先例）。
-    /// 存量回填 kind = 'text'（DEFAULT 承担）；**不再新建 image 列**（PL025 载荷落盘化，
-    /// 老库的 image 列由 migrate_blobs_to_files + drop_image_column 处理）
-    fn migrate_bubble_kind(&self) -> Result<(), StorageError> {
-        let bubble_cols = self.column_set("bubbles")?;
-        if !bubble_cols.contains("kind") {
+    /// 补列（幂等；table/column/decl 仅内部字面量传入）
+    fn ensure_column(&self, table: &str, column: &str, decl: &str) -> Result<(), StorageError> {
+        if !self.column_set(table)?.contains(column) {
             self.conn.execute(
-                "ALTER TABLE bubbles ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'",
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"),
                 [],
             )?;
         }
         Ok(())
     }
 
-    /// PL025 数据迁移：bubbles 补 image_file/image_hash/image_source 三列（幂等，沿 PL013
-    /// 先例）。image_source 默认 'screenshot'（存量 PL024 图为图片粘贴语义）
-    fn migrate_bubble_image_file(&self) -> Result<(), StorageError> {
-        let bubble_cols = self.column_set("bubbles")?;
-        if !bubble_cols.contains("image_file") {
+    /// 删列（幂等；列存在才删）
+    fn drop_column_if_exists(&self, table: &str, column: &str) -> Result<(), StorageError> {
+        if self.column_set(table)?.contains(column) {
             self.conn
-                .execute("ALTER TABLE bubbles ADD COLUMN image_file TEXT", [])?;
-        }
-        if !bubble_cols.contains("image_hash") {
-            self.conn
-                .execute("ALTER TABLE bubbles ADD COLUMN image_hash TEXT", [])?;
-        }
-        if !bubble_cols.contains("image_source") {
-            self.conn.execute(
-                "ALTER TABLE bubbles ADD COLUMN image_source TEXT NOT NULL DEFAULT 'screenshot'",
-                [],
-            )?;
+                .execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])?;
         }
         Ok(())
     }
 
-    /// PL025 存量 BLOB → 文件迁移（幂等）：kind='image' 且 image 非空且 image_file 为空的行
-    /// → 写盘 `bubble_{stamp}_{n}/snap_{stamp}_{n}.png` + 回填 image_file（**含子目录**）/
-    /// image_hash + image_source='screenshot' + image=NULL。须在 drop_image_column 之前调用；
-    /// 新库无 image 列则直接跳过。`stamp` 由调用方给（一次迁移共用，n 递增）
-    pub fn migrate_blobs_to_files(
-        &self,
-        images_dir: &Path,
-        stamp: &str,
-    ) -> Result<(), StorageError> {
-        if !self.column_set("bubbles")?.contains("image") {
-            return Ok(());
-        }
-        let rows: Vec<(i64, Vec<u8>)> = self
-            .conn
-            .prepare(
-                "SELECT id, image FROM bubbles
-                 WHERE kind = 'image' AND image IS NOT NULL
-                   AND (image_file IS NULL OR image_file = '')",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let base = max_seq(images_dir, "bubble", stamp)?.saturating_add(1);
-        for (offset, (id, blob)) in rows.into_iter().enumerate() {
-            let seq = base + offset as u32;
-            let folder = format!("bubble_{stamp}_{seq}");
-            let inner = format!("snap_{stamp}_{seq}.png");
-            let dir = images_dir.join(&folder);
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join(&inner), &blob)?;
-            let rel = format!("{folder}/{inner}");
-            self.conn.execute(
-                "UPDATE bubbles SET image_file = ?1, image_hash = ?2,
-                     image_source = 'screenshot', image = NULL WHERE id = ?3",
-                rusqlite::params![rel, fnv1a_hex(&blob), id],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// PL025 退役 image 列（迁移后调用；列存在才删，幂等）
-    pub fn drop_image_column(&self) -> Result<(), StorageError> {
-        if self.column_set("bubbles")?.contains("image") {
-            self.conn
-                .execute("ALTER TABLE bubbles DROP COLUMN image", [])?;
-        }
-        Ok(())
-    }
-
-    /// PL027 数据迁移：`todos.note`（单列纯文本）→ `note_blocks` 文本块（**一段一行一块**）。
-    /// 存量 note 按 `\n` 拆成多个文本块（`\r` 一并剥除），空 note 建一个空文本块
-    /// （不变量：至少一个文本块）。幂等：该 todo 已有块则跳过；无 note 列（新库/已迁移）
-    /// 直接跳过。须在 `drop_note_column` 之前调用。
-    /// **FIX014.4**：整段迁移包事务——中途失败全部回滚，不留下部分迁移状态。
-    pub fn migrate_note_to_blocks(&self) -> Result<(), StorageError> {
+    /// PL028：`todos.note`（单列纯文本）→ `blocks(owner='note')` 文本块（一段一行一块）。
+    /// 该 todo 已有 note 块时跳过；迁完 DROP `todos.note`。返回新建块数。
+    fn migrate_todo_note_column(&self) -> Result<usize, StorageError> {
         if !self.column_set("todos")?.contains("note") {
-            return Ok(());
+            return Ok(0);
         }
         let rows: Vec<(i64, String)> = self
             .conn
             .prepare("SELECT id, note FROM todos")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        self.conn.execute_batch("BEGIN")?;
-        let result = (|| -> Result<(), StorageError> {
-            for (todo_id, note) in rows {
-                let existing: i64 = self.conn.query_row(
-                    "SELECT COUNT(*) FROM note_blocks WHERE todo_id = ?1",
-                    [todo_id],
-                    |row| row.get(0),
-                )?;
-                if existing > 0 {
-                    continue;
-                }
-                let lines: Vec<String> = note
-                    .split('\n')
-                    .map(|line| line.trim_end_matches('\r').to_string())
-                    .collect();
-                // PATCH002 归一化：前导空行丢弃、连续空行合并（只留一个）；结果为空则补一个空块
-                let mut order = 0i64;
-                let mut prev_blank = true;
-                for line in &lines {
-                    let blank = line.trim().is_empty();
-                    if blank && prev_blank {
-                        continue;
-                    }
-                    self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                         VALUES (?1, ?2, 'text', ?3)",
-                        rusqlite::params![todo_id, order, line],
-                    )?;
-                    prev_blank = blank;
-                    order += 1;
-                }
-                if order == 0 {
-                    self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                         VALUES (?1, 0, 'text', '')",
-                        [todo_id],
-                    )?;
-                }
+        let mut inserted = 0usize;
+        for (todo_id, note) in rows {
+            let existing: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM blocks WHERE owner_kind = ?1 AND owner_id = ?2",
+                rusqlite::params![BlockOwner::Note.as_str(), todo_id],
+                |row| row.get(0),
+            )?;
+            if existing > 0 {
+                continue;
             }
-            Ok(())
-        })();
-        match result {
-            Ok(()) => self.commit_transaction("详情笔记迁移"),
-            Err(err) => {
-                if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
-                    crate::diag::warn_diag(&format!("详情笔记迁移回滚失败：{rollback}"));
-                }
-                Err(err)
-            }
+            inserted += self.insert_text_blocks(BlockOwner::Note, todo_id, &note)?;
         }
+        self.drop_column_if_exists("todos", "note")?;
+        Ok(inserted)
     }
 
-    /// PATCH002.76：`note_blocks` 补 `source_url` 列（幂等）。远端图占位/成功后存原
-    /// URL；启动清扫与写序守卫都读它。新库建表已带，旧库在此补列。
-    fn migrate_note_source_url(&self) -> Result<(), StorageError> {
-        if !self.column_set("note_blocks")?.contains("source_url") {
-            self.conn
-                .execute("ALTER TABLE note_blocks ADD COLUMN source_url TEXT", [])?;
+    /// 按行拆文本块并插入（迁移 / 白板共用的最小写入口；空文本也保留一个空块）。
+    fn insert_text_blocks(
+        &self,
+        owner: BlockOwner,
+        owner_id: i64,
+        text: &str,
+    ) -> Result<usize, StorageError> {
+        let lines = split_text_into_block_texts(text, crate::block::MAX_BLOCKS);
+        for (order, line) in lines.iter().enumerate() {
+            self.conn.execute(
+                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                 VALUES (?1, ?2, ?3, 'text', ?4)",
+                rusqlite::params![owner.as_str(), owner_id, order as i64, line],
+            )?;
         }
-        Ok(())
+        Ok(lines.len())
     }
 
-    /// FIX014.2：`note_blocks` 补 `deleted_at` 列（幂等）——图块删除在关板前只软删除，
-    /// 保留行与图片文件供 Ctrl+Z；关板 finalize / 启动时再硬删（purge_deleted_note_blocks）。
-    fn migrate_note_soft_delete(&self) -> Result<(), StorageError> {
-        if !self.column_set("note_blocks")?.contains("deleted_at") {
-            self.conn
-                .execute("ALTER TABLE note_blocks ADD COLUMN deleted_at INTEGER", [])?;
+    /// PL028：`note_blocks` → `blocks(owner='note')`（保留 sort_order/kind/text/
+    /// image_hash/image_file/source_url/deleted_at；id 换新——共享 blocks 主键空间，
+    /// 不能沿用旧表 id）。无旧表返回 None；迁完 DROP。
+    fn migrate_note_blocks_table(&self) -> Result<Option<usize>, StorageError> {
+        if !self.table_exists("note_blocks")? {
+            return Ok(None);
         }
-        Ok(())
+        self.ensure_column("note_blocks", "image_hash", "TEXT")?;
+        self.ensure_column("note_blocks", "image_file", "TEXT")?;
+        self.ensure_column("note_blocks", "source_url", "TEXT")?;
+        self.ensure_column("note_blocks", "deleted_at", "INTEGER")?;
+        let rows: Vec<NoteBlockMigrationRow> = self
+            .conn
+            .prepare(
+                "SELECT todo_id, sort_order, kind, text, image_hash, image_file,
+                        source_url, deleted_at
+                 FROM note_blocks",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut count = 0usize;
+        for (todo_id, order, kind, text, hash, file, source, deleted_at) in rows {
+            self.conn.execute(
+                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text,
+                     image_hash, image_file, image_origin, source_url, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9)",
+                rusqlite::params![
+                    BlockOwner::Note.as_str(),
+                    todo_id,
+                    order,
+                    kind,
+                    text,
+                    hash,
+                    file,
+                    source,
+                    deleted_at
+                ],
+            )?;
+            count += 1;
+        }
+        self.conn.execute_batch("DROP TABLE note_blocks;")?;
+        Ok(Some(count))
     }
 
-    /// FIX014.13 / FIX018.8：`note_blocks` 查询索引（幂等）——列表按 todo/order、删图与
-    /// 清扫按 image_file、同图复用按 image_hash。小数据量无感，块/图片增长后避免全表扫描。
-    fn migrate_note_indexes(&self) -> Result<(), StorageError> {
-        self.conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_note_blocks_todo_order
-                 ON note_blocks(todo_id, sort_order);
-             CREATE INDEX IF NOT EXISTS idx_note_blocks_image_file
-                 ON note_blocks(image_file);
-             CREATE INDEX IF NOT EXISTS idx_note_blocks_image_hash
-                 ON note_blocks(image_hash);",
+    /// PL028：`bubbles` 内容列 → `blocks(owner='bubble')`（单气泡一段：文本按行拆块；
+    /// 图片一块，image_source → image_origin，旧 BLOB 先落盘）。迁完 DROP 内容列，
+    /// `bubbles` 只留 `id` / `sort_order` 薄壳。无内容列返回 None。
+    fn migrate_bubbles_table(
+        &self,
+        images_dir: Option<&Path>,
+    ) -> Result<Option<usize>, StorageError> {
+        if !self.column_set("bubbles")?.contains("text") {
+            return Ok(None);
+        }
+        self.ensure_column("bubbles", "kind", "TEXT NOT NULL DEFAULT 'text'")?;
+        self.ensure_column("bubbles", "image_file", "TEXT")?;
+        self.ensure_column("bubbles", "image_hash", "TEXT")?;
+        self.ensure_column(
+            "bubbles",
+            "image_source",
+            "TEXT NOT NULL DEFAULT 'screenshot'",
         )?;
-        Ok(())
+        let has_blob = self.column_set("bubbles")?.contains("image");
+        let sql = if has_blob {
+            "SELECT id, text, kind, image_file, image_hash, image_source, image FROM bubbles"
+        } else {
+            "SELECT id, text, kind, image_file, image_hash, image_source, NULL FROM bubbles"
+        };
+        let rows: Vec<BubbleMigrationRow> = self
+            .conn
+            .prepare(sql)?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let stamp = crate::util::local_stamp();
+        let mut count = 0usize;
+        for (id, text, kind, file, hash, source, blob) in rows {
+            if kind.eq_ignore_ascii_case("image") {
+                let mut rel = file.filter(|f| !f.trim().is_empty());
+                let mut hash = hash;
+                let blob = blob.filter(|bytes| !bytes.is_empty());
+                if rel.is_none() {
+                    let Some(bytes) = blob.as_deref() else {
+                        // 幽灵图气泡（无文件无字节）→ 文本占位，保列表可见、不丢条目。
+                        let placeholder = if text.trim().is_empty() {
+                            DEGRADED_IMAGE_TEXT
+                        } else {
+                            text.as_str()
+                        };
+                        self.insert_text_blocks(BlockOwner::Bubble, id, placeholder)?;
+                        count += 1;
+                        continue;
+                    };
+                    let Some(images_dir) = images_dir else {
+                        return Err(StorageError::MigrationNeedsImages(
+                            "bubbles.image".to_string(),
+                        ));
+                    };
+                    let prepared = prepare_owner_image_file(
+                        BlockOwner::Bubble,
+                        images_dir,
+                        bytes,
+                        None,
+                        &stamp,
+                        None,
+                    )?;
+                    hash = Some(prepared.hash);
+                    rel = Some(prepared.rel);
+                }
+                let origin = match source.as_deref() {
+                    Some("file") => "file",
+                    _ => "screenshot",
+                };
+                self.conn.execute(
+                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text,
+                         image_hash, image_file, image_origin)
+                     VALUES (?1, ?2, 0, 'image', '', ?3, ?4, ?5)",
+                    rusqlite::params![BlockOwner::Bubble.as_str(), id, hash, rel, origin],
+                )?;
+                count += 1;
+            } else {
+                count += self.insert_text_blocks(BlockOwner::Bubble, id, &text)?;
+            }
+        }
+        for column in [
+            "text",
+            "kind",
+            "image_file",
+            "image_hash",
+            "image_source",
+            "image",
+        ] {
+            self.drop_column_if_exists("bubbles", column)?;
+        }
+        Ok(Some(count))
     }
 
-    /// PL027 退役 note 列（迁移后调用；列存在才删，幂等）
-    pub fn drop_note_column(&self) -> Result<(), StorageError> {
-        if self.column_set("todos")?.contains("note") {
-            self.conn
-                .execute("ALTER TABLE todos DROP COLUMN note", [])?;
+    /// PL028：`whiteboard.content` → `blocks(owner='board', owner_id=1)` 文本块
+    /// （按行拆；空内容不建块——首开空态由前端呈现）。迁完 DROP 表。
+    fn migrate_whiteboard_table(&self) -> Result<Option<usize>, StorageError> {
+        if !self.table_exists("whiteboard")? {
+            return Ok(None);
         }
-        Ok(())
+        let content: Option<String> = self
+            .conn
+            .query_row("SELECT content FROM whiteboard WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let mut count = 0usize;
+        if let Some(content) = content {
+            if !content.trim().is_empty() {
+                count = self.insert_text_blocks(BlockOwner::Board, BOARD_OWNER_ID, &content)?;
+            }
+        }
+        self.conn.execute_batch("DROP TABLE whiteboard;")?;
+        Ok(Some(count))
     }
 
     /// 新增待办（文本须先经 todo::validate_text 业务校验，且调用方须传 **trim 后**
@@ -1025,9 +1221,11 @@ impl Storage {
     }
 
     /// 条目查询列清单（get/list/list_done 三处共用；第 6 列 = has_note 的 EXISTS 子查询）。
-    /// 仅内部字面量拼接（无外部注入面，沿 column_set 的 format! 先例）
+    /// 仅内部字面量拼接（无外部注入面，沿 column_set 的 format! 先例）；PL028 起从
+    /// `blocks(owner='note')` 派生，三域共享块表。
     const TODO_COLUMNS: &str = "id, text, done, created_at, done_at,
-         EXISTS(SELECT 1 FROM note_blocks nb WHERE nb.todo_id = todos.id
+         EXISTS(SELECT 1 FROM blocks nb WHERE nb.owner_kind = 'note'
+                AND nb.owner_id = todos.id
                 AND nb.deleted_at IS NULL
                 AND (nb.kind = 'image' OR TRIM(nb.text) <> ''))";
 
@@ -1046,29 +1244,26 @@ impl Storage {
     }
 
     /// 删除条目；零行删除返回 NotFound。内部收口到
-    /// `remove_and_collect_note_folders`，兼容只需删除结果的旧调用/测试。
+    /// `remove_todo_and_collect_image_folders`，兼容只需删除结果的旧调用/测试。
     pub fn remove(&self, id: i64) -> Result<(), StorageError> {
-        self.remove_and_collect_note_folders(id).map(|_| ())
+        self.remove_todo_and_collect_image_folders(id).map(|_| ())
     }
 
     /// 删除条目并返回该条目图片所在的 `note_*` 文件夹（去重，事务提交后才返回）。
     /// 调用方在锁外逐个复核当前引用后释放；删除路径不再按旧引用集扫整目录。
     /// FIX016.1：保留软删除图块的 image_file，避免删除前漏掉待撤销文件。
-    pub fn remove_and_collect_note_folders(&self, id: i64) -> Result<Vec<String>, StorageError> {
+    pub fn remove_todo_and_collect_image_folders(
+        &self,
+        id: i64,
+    ) -> Result<Vec<String>, StorageError> {
+        let owner = BlockOwner::Note;
         self.conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<Vec<String>, StorageError> {
-            let paths = self.note_image_paths(id)?;
-            let mut folders = Vec::new();
-            let mut seen = HashSet::new();
-            for rel in paths {
-                let folder = folder_of(&rel);
-                if seen.insert(folder.clone()) {
-                    folders.push(folder);
-                }
-            }
+            let paths = self.block_image_paths(owner, id)?;
+            let folders = collect_folders(&paths);
             self.conn.execute(
-                "DELETE FROM note_blocks WHERE todo_id = ?1",
-                rusqlite::params![id],
+                "DELETE FROM blocks WHERE owner_kind = ?1 AND owner_id = ?2",
+                rusqlite::params![owner.as_str(), id],
             )?;
             let changed = self
                 .conn
@@ -1092,18 +1287,18 @@ impl Storage {
         }
     }
 
-    /// FIX017.5：批量释放入口——一次引用查询、一次锁；删除仍在锁内（check+delete
-    /// 原子），但 N-3 的“每夹一次全表 DISTINCT”消失。性能边界：单批文件夹数有限，
-    /// 每夹单次 `remove_dir_all`，毫秒级。
-    pub(crate) fn release_note_folders_if_unreferenced(
+    /// FIX017.5 / PL028：批量释放入口——按 owner 一次引用查询、一次锁；删除仍在锁内
+    /// （check+delete 原子）。性能边界：单批文件夹数有限，每夹单次 `remove_dir_all`。
+    pub(crate) fn release_image_folders_if_unreferenced(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
         folders: &[String],
     ) -> Result<(), StorageError> {
-        let referenced = self.referenced_note_image_folders()?;
+        let referenced = self.referenced_image_folders(owner)?;
         for folder in folders {
-            if !is_safe_image_folder(folder, "note_") {
-                crate::diag::warn_diag(&format!("详情图释放跳过非法夹名：{folder}"));
+            if !is_safe_image_folder(folder, owner.image_prefix()) {
+                crate::diag::warn_diag(&format!("块图释放跳过非法夹名：{folder}"));
                 continue;
             }
             if referenced.contains(folder) {
@@ -1113,7 +1308,7 @@ impl Storage {
             if let Err(err) = std::fs::remove_dir_all(&dir) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     crate::diag::warn_diag(&format!(
-                        "详情图文件夹删除失败（best-effort 不阻断）：{err}"
+                        "块图文件夹删除失败（best-effort 不阻断）：{err}"
                     ));
                 }
             }
@@ -1121,24 +1316,23 @@ impl Storage {
         Ok(())
     }
 
-    /// FIX016.1：在持有 storage 锁时复核文件夹当前引用；无引用才删精确的 `note_*`
+    /// FIX016.1：在持有 storage 锁时复核文件夹当前引用；无引用才删精确的 owner 前缀
     /// 文件夹。新目录不进入调用方列表，整目录扫描不再参与删条目路径。
-    pub(crate) fn release_note_folder_if_unreferenced(
+    pub(crate) fn release_image_folder_if_unreferenced(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
         folder: &str,
     ) -> Result<(), StorageError> {
-        if !is_safe_image_folder(folder, "note_") {
+        if !is_safe_image_folder(folder, owner.image_prefix()) {
             return Err(StorageError::InvalidImagePath(folder.to_string()));
         }
-        if self.referenced_note_image_folders()?.contains(folder) {
+        if self.referenced_image_folders(owner)?.contains(folder) {
             return Ok(());
         }
         let dir = images_dir.join(folder);
         if let Err(err) = std::fs::remove_dir_all(&dir) {
-            crate::diag::warn_diag(&format!(
-                "详情图文件夹删除失败（best-effort 不阻断）：{err}"
-            ));
+            crate::diag::warn_diag(&format!("块图文件夹删除失败（best-effort 不阻断）：{err}"));
         }
         Ok(())
     }
@@ -1175,42 +1369,38 @@ impl Storage {
     /// 先例）；未完成条目（done = 0）不在谓词内。cutoff 由调用方按业务常量
     /// todo::ARCHIVE_RETENTION_MS 计算——存储层不持保留期策略。
     pub fn purge_expired_done(&self, cutoff: i64) -> Result<usize, StorageError> {
-        self.purge_expired_done_and_collect_note_folders(cutoff)
+        self.purge_expired_done_and_collect_image_folders(cutoff)
             .map(|(count, _)| count)
     }
 
     /// FIX016.5：归档回收与图片夹收集同一事务；调用方锁外按精确文件夹释放。
-    pub fn purge_expired_done_and_collect_note_folders(
+    pub fn purge_expired_done_and_collect_image_folders(
         &self,
         cutoff: i64,
     ) -> Result<(usize, Vec<String>), StorageError> {
-        // PL027：连带删除待回收条目的详情块行（先删块再删条目——子查询须在条目还在时求值）。
+        // PL028：连带删除待回收条目的 note 块行（先删块再删条目——子查询须在条目还在时求值）。
         // FIX014.11：两次 DELETE 必须同事务，失败不得留下“块删了、条目还在”的半态。
+        let owner = BlockOwner::Note;
         self.conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<(usize, Vec<String>), StorageError> {
             let mut stmt = self.conn.prepare(
-                "SELECT image_file FROM note_blocks
-                 WHERE image_file IS NOT NULL AND todo_id IN (
+                "SELECT image_file FROM blocks
+                 WHERE owner_kind = ?2 AND image_file IS NOT NULL AND owner_id IN (
                      SELECT id FROM todos WHERE done = 1 AND done_at IS NOT NULL AND done_at < ?1
                  )",
             )?;
             let paths: Vec<String> = stmt
-                .query_map([cutoff], |row| row.get::<_, String>(0))?
+                .query_map(rusqlite::params![cutoff, owner.as_str()], |row| {
+                    row.get::<_, String>(0)
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
-            let mut folders = Vec::new();
-            let mut seen = HashSet::new();
-            for rel in paths {
-                let folder = folder_of(&rel);
-                if seen.insert(folder.clone()) {
-                    folders.push(folder);
-                }
-            }
+            let folders = collect_folders(&paths);
             self.conn.execute(
-                "DELETE FROM note_blocks WHERE todo_id IN (
+                "DELETE FROM blocks WHERE owner_kind = ?2 AND owner_id IN (
                      SELECT id FROM todos WHERE done = 1 AND done_at IS NOT NULL AND done_at < ?1
                  )",
-                rusqlite::params![cutoff],
+                rusqlite::params![cutoff, owner.as_str()],
             )?;
             let changed = self.conn.execute(
                 "DELETE FROM todos
@@ -1233,120 +1423,120 @@ impl Storage {
         }
     }
 
-    // —— PL027 详情块（note_blocks：一段一行一块 + 图块混排，域内引用计数）——
+    // —— PL028 多态块（blocks：一段一行一块 + 图块混排；owner 双条件隔离三域）——
 
-    /// 详情块行映射（读路径共用；kind 未知值宽容回落 Text，沿 row_to_bubble 先例）
-    fn row_to_note_block(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteBlock> {
-        Ok(NoteBlock {
+    /// 块行映射（读路径共用；kind 未知值宽容回落 Text，沿 row_to_bubble 先例）
+    fn row_to_block(row: &rusqlite::Row<'_>) -> rusqlite::Result<Block> {
+        Ok(Block {
             id: row.get(0)?,
             kind: match row.get::<_, String>(1)?.as_str() {
-                "image" => NoteBlockKind::Image,
-                _ => NoteBlockKind::Text,
+                "image" => BlockKind::Image,
+                _ => BlockKind::Text,
             },
             text: row.get(2)?,
             image_file: row.get(3)?,
         })
     }
 
-    /// 读该条目的详情块（sort_order 升序 = 展示序，id 兜底）；软删除行不返回
-    pub fn note_blocks(&self, todo_id: i64) -> Result<Vec<NoteBlock>, StorageError> {
+    /// 读某 owner 的块（sort_order 升序 = 展示序，id 兜底）；软删除行不返回
+    pub fn blocks(&self, owner: BlockOwner, owner_id: i64) -> Result<Vec<Block>, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, kind, text, image_file FROM note_blocks
-             WHERE todo_id = ?1 AND deleted_at IS NULL
+            "SELECT id, kind, text, image_file FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2 AND deleted_at IS NULL
              ORDER BY sort_order ASC, id ASC",
         )?;
-        let rows = stmt.query_map([todo_id], Self::row_to_note_block)?;
+        let rows = stmt.query_map(
+            rusqlite::params![owner.as_str(), owner_id],
+            Self::row_to_block,
+        )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 读单个块；不存在/已软删除返回 NotFound（开原图取数源，PL027）
-    pub fn get_note_block(&self, id: i64) -> Result<NoteBlock, StorageError> {
+    /// 读单个块（owner 域内）；不存在/已软删除/不属于该 owner 返回 NotFound
+    pub fn get_block(
+        &self,
+        owner: BlockOwner,
+        owner_id: i64,
+        block_id: i64,
+    ) -> Result<Block, StorageError> {
         self.conn
             .query_row(
-                "SELECT id, kind, text, image_file FROM note_blocks
-                 WHERE id = ?1 AND deleted_at IS NULL",
-                [id],
-                Self::row_to_note_block,
+                "SELECT id, kind, text, image_file FROM blocks
+                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND deleted_at IS NULL",
+                rusqlite::params![block_id, owner.as_str(), owner_id],
+                Self::row_to_block,
             )
             .map_err(|err| match err {
-                rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound(id),
+                rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound(block_id),
                 other => StorageError::Sqlite(other),
             })
     }
 
-    /// 该条目全部图块的图片相对路径（释放/迁移用）。**包含软删除行**：关板前
-    /// 被删图块仍占引用，防 sweep 提前删文件；真正的释放由 purge_deleted_note_blocks 收口。
-    fn note_image_paths(&self, todo_id: i64) -> Result<Vec<String>, StorageError> {
+    /// 某 owner 全部图块的图片相对路径（释放/迁移用）。**包含软删除行**：关板前
+    /// 被删图块仍占引用，防 sweep 提前删文件；真正的释放由 purge_deleted_blocks 收口。
+    fn block_image_paths(
+        &self,
+        owner: BlockOwner,
+        owner_id: i64,
+    ) -> Result<Vec<String>, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT image_file FROM note_blocks WHERE todo_id = ?1 AND image_file IS NOT NULL",
+            "SELECT image_file FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2 AND image_file IS NOT NULL",
         )?;
-        let rows = stmt.query_map([todo_id], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(rusqlite::params![owner.as_str(), owner_id], |row| {
+            row.get::<_, String>(0)
+        })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 释放详情图引用（PL027 域内引用计数）：该文件**已无任何块引用**才递归删其
-    /// `note_{…}` 文件夹；删除失败 best-effort 落日志不阻断（文件残留代价小于阻断用户操作）
-    #[cfg(test)]
-    fn release_note_image(&self, images_dir: &Path, rel: &str) -> Result<(), StorageError> {
-        // FIX014.17：DB 路径异常时绝不 join/remove——空串会指向 images 根，
-        // `../` 会跳出 images 目录。校验失败保留文件、向上报可读错误。
-        let Some(folder) = safe_note_folder(rel) else {
-            return Err(StorageError::InvalidImagePath(rel.to_string()));
-        };
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM note_blocks WHERE image_file = ?1",
-            [rel],
-            |row| row.get(0),
-        )?;
-        if count > 0 {
-            return Ok(());
-        }
-        let dir = images_dir.join(folder);
-        if let Err(err) = std::fs::remove_dir_all(&dir) {
-            crate::diag::warn_diag(&format!(
-                "详情图文件夹删除失败（best-effort 不阻断）：{err}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// FIX014.2：关板/启动收口——硬删软删除的图块行并释放其图片。
-    /// `todo_id = None` 用于启动清扫历史残留；删除前收集路径，删除后按**剩余 active
-    /// 行引用数**释放文件（同图多块复用不会被误删）。行删除失败回滚，文件释放 best-effort。
-    pub fn purge_deleted_note_blocks(
+    /// FIX014.2 / PL028：关板/启动收口——硬删软删除的块行并释放其图片。
+    /// `owner=None` 用于启动清扫全部域；`owner=Some + owner_id=Some` 用于单宿主关板。
+    /// 删除前收集路径，删除后按**剩余行引用数**释放文件（同图多块复用不会被误删）。
+    /// 行删除失败回滚，文件释放 best-effort。
+    pub fn purge_deleted_blocks(
         &self,
+        owner: Option<BlockOwner>,
+        owner_id: Option<i64>,
         images_dir: &Path,
-        todo_id: Option<i64>,
     ) -> Result<usize, StorageError> {
-        let (deleted, folders) = self.purge_deleted_note_blocks_collecting(todo_id)?;
+        let (deleted, folders) = self.purge_deleted_blocks_collecting(owner, owner_id)?;
         if !folders.is_empty() {
-            if let Err(err) = self.release_note_folders_if_unreferenced(images_dir, &folders) {
+            if let Err(err) = self.release_image_folders_mixed_if_unreferenced(images_dir, &folders)
+            {
                 crate::diag::warn_diag(&format!("软删除图片释放失败（best-effort）：{err}"));
             }
         }
         Ok(deleted)
     }
 
-    /// FIX016.5：软删除收口只返回待释放文件夹；生产调用方锁外复核释放。
-    pub fn purge_deleted_note_blocks_collecting(
+    /// FIX016.5 / PL028：软删除收口只返回待释放文件夹；生产调用方锁外复核释放。
+    /// owner/owner_id 均为 None = 全部域（启动）；Some(owner) + None = 该域全部宿主。
+    pub fn purge_deleted_blocks_collecting(
         &self,
-        todo_id: Option<i64>,
+        owner: Option<BlockOwner>,
+        owner_id: Option<i64>,
     ) -> Result<(usize, Vec<String>), StorageError> {
+        let owner_kind = owner.map(BlockOwner::as_str);
         let mut stmt = self.conn.prepare(
-            "SELECT image_file FROM note_blocks
+            "SELECT image_file FROM blocks
              WHERE deleted_at IS NOT NULL
-               AND (?1 IS NULL OR todo_id = ?1)
+               AND (?1 IS NULL OR owner_kind = ?1)
+               AND (?2 IS NULL OR owner_id = ?2)
                AND image_file IS NOT NULL",
         )?;
         let paths: Vec<String> = stmt
-            .query_map([todo_id], |row| row.get::<_, String>(0))?
+            .query_map(rusqlite::params![owner_kind, owner_id], |row| {
+                row.get::<_, String>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
         self.conn.execute_batch("BEGIN")?;
         let result = self.conn.execute(
-            "DELETE FROM note_blocks
-             WHERE deleted_at IS NOT NULL AND (?1 IS NULL OR todo_id = ?1)",
-            [todo_id],
+            "DELETE FROM blocks
+             WHERE deleted_at IS NOT NULL
+               AND (?1 IS NULL OR owner_kind = ?1)
+               AND (?2 IS NULL OR owner_id = ?2)",
+            rusqlite::params![owner_kind, owner_id],
         );
         let deleted = match result {
             Ok(count) => {
@@ -1360,75 +1550,109 @@ impl Storage {
                 return Err(StorageError::Sqlite(err));
             }
         };
-        let mut folders = Vec::new();
-        let mut seen = HashSet::new();
-        for rel in paths {
-            let folder = folder_of(&rel);
-            if seen.insert(folder.clone()) {
-                folders.push(folder);
-            }
-        }
-        Ok((deleted, folders))
+        Ok((deleted, collect_folders(&paths)))
     }
 
-    /// 查询当前所有被引用的详情图文件夹（锁内只做一次 DISTINCT 查询；FIX014.13）。
-    pub fn referenced_note_image_folders(&self) -> Result<HashSet<String>, StorageError> {
+    /// 查询某 owner 当前被引用的图片文件夹（锁内只做一次 DISTINCT 查询；FIX014.13）。
+    /// **含软删除行**：墓碑仍占引用，防 sweep 提前删待撤销文件。
+    pub fn referenced_image_folders(
+        &self,
+        owner: BlockOwner,
+    ) -> Result<HashSet<String>, StorageError> {
         #[cfg(test)]
         NOTE_REF_QUERY_CALLS.with(|calls| calls.set(calls.get() + 1));
         Ok(self
             .conn
-            .prepare("SELECT DISTINCT image_file FROM note_blocks WHERE image_file IS NOT NULL")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|rel| folder_of(&rel))
-            .collect())
-    }
-
-    /// 孤儿清扫式引用释放（PL027；供删条目 / 归档回收后调用）：删除 `images/` 下所有
-    /// **已无块引用**的 `note_*` 文件夹（与精确释放等价，且顺带清理崩溃遗留孤儿文件）；
-    /// **只扫 `note_` 前缀**（气泡 `bubble_*` 域一行不碰）。返回清理的文件夹数。
-    /// FIX015.6：调用方可先取 `referenced_note_image_folders` 释放锁，再用 free helper 扫盘。
-    pub fn sweep_orphan_note_images(&self, images_dir: &Path) -> Result<usize, StorageError> {
-        let referenced = self.referenced_note_image_folders()?;
-        Ok(sweep_orphan_note_folders(images_dir, &referenced))
-    }
-
-    /// FIX016.22：气泡图片引用文件夹集合（只读气泡图块）。
-    pub fn referenced_bubble_image_folders(&self) -> Result<HashSet<String>, StorageError> {
-        Ok(self
-            .conn
             .prepare(
-                "SELECT DISTINCT image_file FROM bubbles
-                 WHERE kind = 'image' AND image_file IS NOT NULL",
+                "SELECT DISTINCT image_file FROM blocks
+                 WHERE owner_kind = ?1 AND image_file IS NOT NULL",
             )?
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([owner.as_str()], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .map(|rel| folder_of(&rel))
             .collect())
     }
 
-    /// FIX016.22：启动期清扫无引用的 `bubble_*` 文件夹（崩溃残留 / 删除失败自愈）。
-    pub fn sweep_orphan_bubble_images(&self, images_dir: &Path) -> Result<usize, StorageError> {
-        let referenced = self.referenced_bubble_image_folders()?;
+    /// 孤儿清扫式引用释放（PL028 三域共用）：删除 `images/` 下所有**已无块引用**的
+    /// `{owner}_` 文件夹（与精确释放等价，且顺带清理崩溃遗留孤儿文件）；**只扫该域
+    /// 前缀**（其它域一行不碰）。返回清理的文件夹数。
+    /// FIX015.6：调用方可先取 `referenced_image_folders` 释放锁，再用 free helper 扫盘。
+    pub fn sweep_orphan_images(
+        &self,
+        owner: BlockOwner,
+        images_dir: &Path,
+    ) -> Result<usize, StorageError> {
+        let referenced = self.referenced_image_folders(owner)?;
         Ok(sweep_orphan_image_folders(
             images_dir,
-            "bubble_",
+            owner.image_prefix(),
             &referenced,
         ))
     }
 
-    /// 目标块必须存在且属于该条目（PATCH002.46）：块 id 有三条路径会指向"库里不存在的
-    /// 块"（空笔记的幻影块 id=0 / 跨条目陈旧 id / 前端未回填的新块），此前它们都在
-    /// **落盘之后**才失败 → 留下孤儿夹（PATCH002.41）。校验前移到任何文件写入之前
-    fn require_note_block(&self, todo_id: i64, block_id: i64) -> Result<(), StorageError> {
+    /// 混合域文件夹释放（软删除收口 / 启动清理）：按文件夹前缀推断 owner，逐域查引用，
+    /// 无引用才删。未知前缀 skip 落日志（不 join/remove）。
+    pub(crate) fn release_image_folders_mixed_if_unreferenced(
+        &self,
+        images_dir: &Path,
+        folders: &[String],
+    ) -> Result<(), StorageError> {
+        let mut by_owner: HashMap<BlockOwner, Vec<&String>> = HashMap::new();
+        for folder in folders {
+            match owner_of_image_folder(folder) {
+                Some(owner) => by_owner.entry(owner).or_default().push(folder),
+                None => crate::diag::warn_diag(&format!("块图释放跳过无法识别域的夹名：{folder}")),
+            }
+        }
+        for (owner, items) in by_owner {
+            let referenced = self.referenced_image_folders(owner)?;
+            for folder in items {
+                if referenced.contains(folder) {
+                    continue;
+                }
+                let dir = images_dir.join(folder);
+                if let Err(err) = std::fs::remove_dir_all(&dir) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        crate::diag::warn_diag(&format!(
+                            "块图文件夹删除失败（best-effort 不阻断）：{err}"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 启动清扫：删除 owner 不存在的孤儿块（清单已删的 note 块 / 气泡壳已删的 bubble 块 /
+    /// 非 1 号 board 块）。返回删除行数；图片随后由三域 `sweep_orphan_images` 收回。
+    pub fn sweep_orphan_blocks(&self) -> Result<usize, StorageError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM blocks
+             WHERE (owner_kind = 'note' AND owner_id NOT IN (SELECT id FROM todos))
+                OR (owner_kind = 'bubble' AND owner_id NOT IN (SELECT id FROM bubbles))
+                OR (owner_kind = 'board' AND owner_id <> ?1)
+                OR owner_kind NOT IN ('note', 'bubble', 'board')",
+            rusqlite::params![BOARD_OWNER_ID],
+        )?;
+        Ok(deleted)
+    }
+
+    /// 目标块必须存在且属于该 owner（PATCH002.46）：块 id 有三条路径会指向"库里不存在
+    /// 的块"（空笔记的幻影块 id=0 / 跨宿主陈旧 id / 前端未回填的新块），此前它们都在
+    /// **落盘之后**才失败 → 留下孤儿夹（PATCH002.41）。校验前移到任何文件写入之前。
+    fn require_block(
+        &self,
+        owner: BlockOwner,
+        owner_id: i64,
+        block_id: i64,
+    ) -> Result<(), StorageError> {
         let exists: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM note_blocks
-                 WHERE id = ?1 AND todo_id = ?2 AND deleted_at IS NULL",
-                rusqlite::params![block_id, todo_id],
+                "SELECT id FROM blocks
+                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND deleted_at IS NULL",
+                rusqlite::params![block_id, owner.as_str(), owner_id],
                 |row| row.get(0),
             )
             .optional()?;
@@ -1437,87 +1661,85 @@ impl Storage {
     }
 
     /// 落盘后失败 → 补偿清扫（PATCH002.46）：把刚落下的图收回去，避免"粘贴失败却留下
-    /// 孤儿夹"（清扫只碰 `note_*` 且只删零引用夹；best-effort 不阻断错误向上传播）
-    fn sweep_after_failed_write(&self, images_dir: &Path) {
-        if let Err(err) = self.sweep_orphan_note_images(images_dir) {
+    /// 孤儿夹"（只碰该 owner 前缀且只删零引用夹；best-effort 不阻断错误向上传播）
+    fn sweep_after_failed_write(&self, owner: BlockOwner, images_dir: &Path) {
+        if let Err(err) = self.sweep_orphan_images(owner, images_dir) {
             crate::diag::warn_diag(&format!(
-                "粘贴失败后详情图清扫失败（best-effort 不阻断）：{err}"
+                "粘贴失败后块图清扫失败（best-effort 不阻断）：{err}"
             ));
         }
     }
 
-    /// 全量覆盖写块（PL027）：事务内**按 id 差分 upsert**（id > 0 = 更新、id = 0 = 新增），
-    /// 删除清单外的旧文本块；图块则**软删除保留行与文件到关板/启动 purge**（Ctrl+Z 可复活）。
-    /// 形态不变量由调用方经 `todo::validate_note_blocks` 把关。事务提交后仅对确认不再被
-    /// 引用的图文件做 best-effort 释放。返回落库后的新块列表（含回填 id）
-    pub fn set_note_blocks(
+    /// 全量覆盖写块（PL028 泛化）：事务内**按 id 差分 upsert**（id > 0 = 更新、id = 0 =
+    /// 新增），删除清单外的旧文本块；图块则**软删除保留行与文件到关板/启动 purge**
+    /// （Ctrl+Z 可复活）。形态不变量由调用方经 `block::validate_blocks` 把关。
+    /// 事务提交后仅对确认不再被引用的图文件做 best-effort 释放。返回落库后的新块列表。
+    pub fn set_blocks(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
-        todo_id: i64,
-        blocks: &[NoteBlock],
-    ) -> Result<Vec<NoteBlock>, StorageError> {
-        let (saved, folders) = self.set_note_blocks_collecting(todo_id, blocks)?;
+        owner_id: i64,
+        blocks: &[Block],
+    ) -> Result<Vec<Block>, StorageError> {
+        let (saved, folders) = self.set_blocks_collecting(owner, owner_id, blocks)?;
         for folder in folders {
-            if let Err(err) = self.release_note_folder_if_unreferenced(images_dir, &folder) {
+            if let Err(err) = self.release_image_folder_if_unreferenced(owner, images_dir, &folder)
+            {
                 crate::diag::warn_diag(&format!(
-                    "详情块提交后释放图片失败（best-effort 不阻断）：{err}"
+                    "块提交后释放图片失败（best-effort 不阻断）：{err}"
                 ));
             }
         }
         Ok(saved)
     }
 
-    /// FIX016.5：详情保存只返回旧图片待释放文件夹；生产调用方锁外复核释放。
-    pub fn set_note_blocks_collecting(
+    /// FIX016.5：块保存只返回旧图片待释放文件夹；生产调用方锁外复核释放。
+    pub fn set_blocks_collecting(
         &self,
-        todo_id: i64,
-        blocks: &[NoteBlock],
-    ) -> Result<(Vec<NoteBlock>, Vec<String>), StorageError> {
+        owner: BlockOwner,
+        owner_id: i64,
+        blocks: &[Block],
+    ) -> Result<(Vec<Block>, Vec<String>), StorageError> {
         // FIX014.12：正 id 重复会让同一行被多次更新，最终块数与内容可能静默丢失；
         // id=0 是新块占位，允许重复，不参与去重。
         let mut seen_ids = HashSet::new();
         for block in blocks {
             if block.id > 0 && !seen_ids.insert(block.id) {
                 return Err(StorageError::ReorderMismatch(format!(
-                    "详情块 id 重复：{}",
+                    "块 id 重复：{}",
                     block.id
                 )));
             }
         }
-        let old_paths = self.note_image_paths(todo_id)?;
+        let old_paths = self.block_image_paths(owner, owner_id)?;
         let keep_ids: Vec<i64> = blocks.iter().map(|b| b.id).filter(|id| *id > 0).collect();
         let deleted_at = (self.now)();
+        let owner_kind = owner.as_str();
         self.conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<(), StorageError> {
-            // FIX014.12：迟到保存可能携带已删除条目 id；note_blocks 无外键，必须在此
-            // 显式拒绝，否则会写入永远不可见的孤儿块。
-            let todo_exists: Option<i64> = self
-                .conn
-                .query_row("SELECT id FROM todos WHERE id = ?1", [todo_id], |row| {
-                    row.get(0)
-                })
-                .optional()?;
-            if todo_exists.is_none() {
-                return Err(StorageError::NotFound(todo_id));
-            }
-            // FIX014.46：仅校验 todo 存在还不够——跨条目的陈旧文本 id 会命中后续
-            // “已删除行” INSERT 兜底，把别条内容静默复制过来。owner=None 仍保留兜底
-            // （撤销已硬删除的文本行需要它）；owner 指向其它 todo 则整体拒绝。
+            // FIX014.12：迟到保存可能携带已删除宿主 id；blocks 无外键，必须在此显式
+            // 拒绝，否则会写入永远不可见的孤儿块。
+            self.require_owner(owner, owner_id)?;
+            // FIX014.46：跨宿主陈旧 id 会命中后续“已删除行” INSERT 兜底，把别处内容
+            // 静默复制过来。行不存在仍保留兜底（撤销已硬删除的文本行需要它）；
+            // owner 指向其它宿主则整体拒绝。
             for block in blocks {
                 if block.id > 0 {
-                    let owner: Option<i64> = self
+                    let owner_row: Option<(String, i64)> = self
                         .conn
                         .query_row(
-                            "SELECT todo_id FROM note_blocks WHERE id = ?1",
+                            "SELECT owner_kind, owner_id FROM blocks WHERE id = ?1",
                             [block.id],
-                            |row| row.get(0),
+                            |row| Ok((row.get(0)?, row.get(1)?)),
                         )
                         .optional()?;
-                    if owner.is_some_and(|owner| owner != todo_id) {
-                        return Err(StorageError::ReorderMismatch(format!(
-                            "详情块 id 属于其他条目：{}",
-                            block.id
-                        )));
+                    if let Some((kind, id)) = owner_row {
+                        if kind != owner_kind || id != owner_id {
+                            return Err(StorageError::ReorderMismatch(format!(
+                                "块 id 属于其他宿主：{}",
+                                block.id
+                            )));
+                        }
                     }
                 }
             }
@@ -1525,9 +1747,9 @@ impl Storage {
                 .conn
                 .prepare(
                     "SELECT id, kind, image_file, source_url
-                     FROM note_blocks WHERE todo_id = ?1",
+                     FROM blocks WHERE owner_kind = ?1 AND owner_id = ?2",
                 )?
-                .query_map([todo_id], |row| {
+                .query_map(rusqlite::params![owner_kind, owner_id], |row| {
                     Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
                 })?
                 .collect::<Result<HashMap<_, _>, _>>()?;
@@ -1540,18 +1762,20 @@ impl Storage {
                 // 普通文本仍硬删除，避免无意义行堆积。
                 if kind == "image" || (kind == "text" && source.is_some()) {
                     self.conn.execute(
-                        "UPDATE note_blocks SET deleted_at = COALESCE(deleted_at, ?2)
-                         WHERE id = ?1",
-                        rusqlite::params![id, deleted_at],
+                        "UPDATE blocks SET deleted_at = COALESCE(deleted_at, ?4)
+                         WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                        rusqlite::params![id, owner_kind, owner_id, deleted_at],
                     )?;
                 } else {
-                    self.conn
-                        .execute("DELETE FROM note_blocks WHERE id = ?1", [id])?;
+                    self.conn.execute(
+                        "DELETE FROM blocks WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                        rusqlite::params![id, owner_kind, owner_id],
+                    )?;
                 }
             }
             for (i, block) in blocks.iter().enumerate() {
                 match block.kind {
-                    NoteBlockKind::Text => {
+                    BlockKind::Text => {
                         let text = block.text.as_str();
                         if block.id > 0 {
                             // PATCH002.76 写序守卫：后台图已升级 / 失败降级后，切源或收场的
@@ -1561,16 +1785,14 @@ impl Storage {
                             let current: Option<(String, String, Option<String>)> = self
                                 .conn
                                 .query_row(
-                                    "SELECT kind, text, source_url FROM note_blocks
-                                     WHERE id = ?1 AND todo_id = ?2",
-                                    rusqlite::params![block.id, todo_id],
+                                    "SELECT kind, text, source_url FROM blocks
+                                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                                    rusqlite::params![block.id, owner_kind, owner_id],
                                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                                 )
                                 .optional()?;
                             // FIX015.2：**本地图块**（无 source_url）id 不得原地降级为文本——
                             // 那会清 image_file 并在提交后释放原图，撤销/粘贴失败恢复都无法找回。
-                            // 远端占位图（source_url 有值）保留既有“迟到占位保存/用户真改文本”
-                            // 语义：占位串/URL 走上面的 stale 守卫，真实编辑才允许降级。
                             if current.as_ref().is_some_and(|(kind, _, source)| {
                                 kind == "image" && source.is_none()
                             }) {
@@ -1582,70 +1804,71 @@ impl Storage {
                             if let Some((kind, cur_text, Some(source))) = current {
                                 let stale = match kind.as_str() {
                                     "image" => {
-                                        text == PENDING_NOTE_IMAGE_TEXT || text == source.as_str()
+                                        text == PENDING_IMAGE_TEXT || text == source.as_str()
                                     }
-                                    "text" if cur_text == PENDING_NOTE_IMAGE_TEXT => {
-                                        text == PENDING_NOTE_IMAGE_TEXT
+                                    "text" if cur_text == PENDING_IMAGE_TEXT => {
+                                        text == PENDING_IMAGE_TEXT
                                     }
                                     "text" if cur_text == source.as_str() => {
-                                        text == PENDING_NOTE_IMAGE_TEXT || text == source.as_str()
+                                        text == PENDING_IMAGE_TEXT || text == source.as_str()
                                     }
                                     _ => false,
                                 };
                                 if stale {
-                                    // FIX018.6：软删除的 pending 文本被撤销带回来时复活；
-                                    // 图块仍保持软删除语义，只更新顺序。
                                     if kind == "text" {
                                         self.conn.execute(
-                                            "UPDATE note_blocks SET sort_order = ?2, deleted_at = NULL
-                                             WHERE id = ?1 AND todo_id = ?3",
-                                            rusqlite::params![block.id, i as i64, todo_id],
+                                            "UPDATE blocks SET sort_order = ?4, deleted_at = NULL
+                                             WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                                            rusqlite::params![
+                                                block.id, owner_kind, owner_id, i as i64
+                                            ],
                                         )?;
                                     } else {
                                         self.conn.execute(
-                                            "UPDATE note_blocks SET sort_order = ?2
-                                             WHERE id = ?1 AND todo_id = ?3",
-                                            rusqlite::params![block.id, i as i64, todo_id],
+                                            "UPDATE blocks SET sort_order = ?4
+                                             WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                                            rusqlite::params![
+                                                block.id, owner_kind, owner_id, i as i64
+                                            ],
                                         )?;
                                     }
                                     continue;
                                 }
                             }
                             let changed = self.conn.execute(
-                                "UPDATE note_blocks SET sort_order = ?2, kind = 'text', text = ?3,
-                                     image_hash = NULL, image_file = NULL,
-                                     source_url = CASE WHEN ?3 = ?5 AND source_url IS NOT NULL
+                                "UPDATE blocks SET sort_order = ?4, kind = 'text', text = ?5,
+                                     image_hash = NULL, image_file = NULL, image_origin = NULL,
+                                     source_url = CASE WHEN ?5 = ?6 AND source_url IS NOT NULL
                                                        THEN source_url ELSE NULL END,
                                      deleted_at = NULL
-                                 WHERE id = ?1 AND todo_id = ?4",
+                                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
                                 rusqlite::params![
                                     block.id,
+                                    owner_kind,
+                                    owner_id,
                                     i as i64,
                                     text,
-                                    todo_id,
-                                    PENDING_NOTE_IMAGE_TEXT
+                                    PENDING_IMAGE_TEXT
                                 ],
                             )?;
                             if changed == 0 {
-                                // PATCH002.72 C7：**旧行可能已被删除** —— "粘贴替换选区"落库时会把
-                                // 被快照引用的行删掉，随后 Ctrl+Z 要把它们写回 ⇒ 原 `NotFound`
-                                // 会让**整次保存**失败（实证：`pre-save` 有、`save` 无、重开是粘贴版 ✗）
-                                // ⇒ 改为**按新块插入**（内容保真；id 换新，无外部引用）
+                                // PATCH002.72 C7：旧行可能已被删除（撤销“粘贴替换选区”要把
+                                // 被删的行写回）→ 按新块插入（内容保真；id 换新）。
                                 self.conn.execute(
-                                    "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                                     VALUES (?1, ?2, 'text', ?3)",
-                                    rusqlite::params![todo_id, i as i64, text],
+                                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                                     VALUES (?1, ?2, ?3, 'text', ?4)",
+                                    rusqlite::params![owner_kind, owner_id, i as i64, text],
                                 )?;
                             }
                         } else {
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                                 VALUES (?1, ?2, 'text', ?3)",
-                                rusqlite::params![todo_id, i as i64, text],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                                 VALUES (?1, ?2, ?3, 'text', ?4)",
+                                rusqlite::params![owner_kind, owner_id, i as i64, text],
                             )?;
                         }
                     }
-                    NoteBlockKind::Image => {
+                    BlockKind::Image => {
                         // FIX015.18：图块只可能来自粘贴命令（落盘 + hash 已就位）——
                         // 必须命中原生图块行（kind=image 且 image_file 非空），
                         // 禁止把文本行改 kind 成幽灵图块，也禁止复用无文件图块。
@@ -1659,10 +1882,10 @@ impl Storage {
                             )));
                         }
                         self.conn.execute(
-                            "UPDATE note_blocks SET sort_order = ?2, kind = 'image',
+                            "UPDATE blocks SET sort_order = ?4, kind = 'image',
                                  deleted_at = NULL
-                             WHERE id = ?1 AND todo_id = ?3",
-                            rusqlite::params![block.id, i as i64, todo_id],
+                             WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                            rusqlite::params![block.id, owner_kind, owner_id, i as i64],
                         )?;
                     }
                 }
@@ -1670,10 +1893,10 @@ impl Storage {
             Ok(())
         })();
         match result {
-            Ok(()) => self.commit_transaction("详情块写入")?,
+            Ok(()) => self.commit_transaction("块写入")?,
             Err(err) => {
                 if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
-                    crate::diag::warn_diag(&format!("详情块写入事务回滚失败：{rollback}"));
+                    crate::diag::warn_diag(&format!("块写入事务回滚失败：{rollback}"));
                 }
                 return Err(err);
             }
@@ -1681,39 +1904,71 @@ impl Storage {
         // PATCH002.56 口径改定（2026-10-19）：storage **不自行补块** —— 末块不变量由**前端在保存点**
         // 唯一负责（两边都管会导致"补 → 下次保存被差分删"的来回抖动）
         // FIX016.5：提交后只收集不再被引用的文件夹，生产调用方锁外复核释放。
-        let saved = self.note_blocks(todo_id)?;
-        let surviving = self.note_image_paths(todo_id)?;
-        let mut folders = Vec::new();
-        let mut seen = HashSet::new();
-        for rel in old_paths {
-            if !surviving.contains(&rel) {
-                let folder = folder_of(&rel);
-                if seen.insert(folder.clone()) {
-                    folders.push(folder);
-                }
-            }
-        }
+        let saved = self.blocks(owner, owner_id)?;
+        let surviving = self.block_image_paths(owner, owner_id)?;
+        let folders = collect_folders(
+            &old_paths
+                .into_iter()
+                .filter(|rel| !surviving.contains(rel))
+                .collect::<Vec<_>>(),
+        );
         Ok((saved, folders))
     }
 
-    /// 粘贴插图兼容入口：旧调用方在 storage 锁内直接调用；生产热路径走
-    /// `add_note_image_block_prepared`（preview 在锁外预生成）。
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_note_image_block(
+    /// 宿主存在性校验（PL028）：note → todos；bubble → bubbles 薄壳；board → 固定 1 号。
+    pub(crate) fn require_owner(
         &self,
+        owner: BlockOwner,
+        owner_id: i64,
+    ) -> Result<(), StorageError> {
+        match owner {
+            BlockOwner::Note => {
+                let exists: Option<i64> = self
+                    .conn
+                    .query_row("SELECT id FROM todos WHERE id = ?1", [owner_id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                exists.ok_or(StorageError::NotFound(owner_id))?;
+            }
+            BlockOwner::Bubble => {
+                let exists: Option<i64> = self
+                    .conn
+                    .query_row("SELECT id FROM bubbles WHERE id = ?1", [owner_id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                exists.ok_or(StorageError::NotFound(owner_id))?;
+            }
+            BlockOwner::Board => {
+                if owner_id != BOARD_OWNER_ID {
+                    return Err(StorageError::NotFound(owner_id));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 粘贴插图兼容入口：旧调用方在 storage 锁内直接调用；生产热路径走
+    /// `add_block_image_prepared`（preview 在锁外预生成）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_block_image(
+        &self,
+        owner: BlockOwner,
         images_dir: &Path,
-        todo_id: i64,
+        owner_id: i64,
         block_id: i64,
         before: &str,
         after: &str,
         bytes: &[u8],
         orig_name: Option<&str>,
         stamp: &str,
-    ) -> Result<Vec<NoteBlock>, StorageError> {
+    ) -> Result<Vec<Block>, StorageError> {
         let preview = crate::clipboard_image::generate_preview(bytes);
-        self.add_note_image_block_prepared(
+        self.add_block_image_prepared(
+            owner,
             images_dir,
-            todo_id,
+            owner_id,
             block_id,
             before,
             after,
@@ -1726,17 +1981,16 @@ impl Storage {
         )
     }
 
-    /// 粘贴插图（PL027）：图片字节 → **同 hash 复用同一文件**（域内引用计数，命中不写盘）
-    /// 或新落盘 `note_{stamp}_{n}/…`（内层名：截图 `snap_{stamp}_{n}.png` / 文件图净化原名；
-    /// 大图预览阈值同气泡）→ 事务内把 `block_id` 的文本按 `before` / `after` 切成两块 +
-    /// 中间插图块（保持 sort_order 连续）→ 返回新块列表。调用方须先 `prepare_image`
-    /// 与 `validate_note_blocks`；`before`/`after` 由前端按光标/选区本地切好（免 UTF-16 换算）；
-    /// `preview` 由调用方在 storage 锁外预生成。
+    /// 粘贴插图（PL028 泛化）：图片字节 → **同 owner 同 hash 复用同一文件**（域内引用
+    /// 计数，命中不写盘）或新落盘 `{owner}_{stamp}_{n}/…` → 事务内把 `block_id` 的文本
+    /// 按 `before` / `after` 切成两块 + 中间插图块（保持 sort_order 连续）→ 返回新块列表。
+    /// 调用方须先 `prepare_image` 与 `validate_blocks`；`preview` 由调用方在锁外预生成。
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add_note_image_block_prepared(
+    pub(crate) fn add_block_image_prepared(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
-        todo_id: i64,
+        owner_id: i64,
         block_id: i64,
         before: &str,
         after: &str,
@@ -1746,9 +2000,9 @@ impl Storage {
         preview: Option<&[u8]>,
         prepared: Option<&PreparedImageFile>,
         existing_rel: Option<&str>,
-    ) -> Result<Vec<NoteBlock>, StorageError> {
-        // ⓪ 目标块必须先存在（PATCH002.46，同 `insert_note_parts`）——校验先于任何落盘
-        self.require_note_block(todo_id, block_id)?;
+    ) -> Result<Vec<Block>, StorageError> {
+        // ⓪ 目标块必须先存在（PATCH002.46，同 `insert_block_parts`）——校验先于任何落盘
+        self.require_block(owner, owner_id, block_id)?;
         // ① 落盘或复用：生产路径由调用方锁外准备（prepared Some）；兼容入口仍在此落盘。
         // FIX018.5：同 hash 已有文件时由调用方传入 existing_rel，锁内不再重复 ensure/解码。
         let (hash, rel) = if let Some(rel) = existing_rel {
@@ -1757,66 +2011,73 @@ impl Storage {
             match prepared {
                 Some(file) => (file.hash.clone(), file.rel.clone()),
                 None => {
-                    match self
-                        .write_note_image_prepared(images_dir, bytes, orig_name, stamp, preview)
-                    {
+                    match self.write_block_image_prepared(
+                        owner, images_dir, bytes, orig_name, stamp, preview,
+                    ) {
                         Ok(pair) => pair,
                         Err(err) => {
-                            self.sweep_after_failed_write(images_dir); // 写盘半途失败：补偿清扫
+                            self.sweep_after_failed_write(owner, images_dir); // 写盘半途失败：补偿清扫
                             return Err(err);
                         }
                     }
                 }
             }
         };
+        let origin = owner.paste_origin();
+        let owner_kind = owner.as_str();
         let owns_files = prepared.is_none() && existing_rel.is_none();
         if let Err(err) = self.conn.execute_batch("BEGIN") {
             if owns_files {
-                self.sweep_after_failed_write(images_dir);
+                self.sweep_after_failed_write(owner, images_dir);
             }
             return Err(err.into());
         }
-        let result = (|| -> Result<Vec<NoteBlock>, StorageError> {
+        let result = (|| -> Result<Vec<Block>, StorageError> {
             let order: Option<i64> = self
                 .conn
                 .query_row(
-                    "SELECT sort_order FROM note_blocks
-                     WHERE id = ?1 AND todo_id = ?2 AND deleted_at IS NULL",
-                    rusqlite::params![block_id, todo_id],
+                    "SELECT sort_order FROM blocks
+                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND deleted_at IS NULL",
+                    rusqlite::params![block_id, owner_kind, owner_id],
                     |row| row.get(0),
                 )
                 .optional()?;
             let order = order.ok_or(StorageError::NotFound(block_id))?;
             let follows: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM note_blocks
-                 WHERE todo_id = ?1 AND sort_order > ?2 AND deleted_at IS NULL",
-                rusqlite::params![todo_id, order],
+                "SELECT COUNT(*) FROM blocks
+                 WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order > ?3
+                   AND deleted_at IS NULL",
+                rusqlite::params![owner_kind, owner_id, order],
                 |row| row.get(0),
             )?;
             // FIX020.1：pending 占位是后台任务的 block_id 锚点，禁止顶替/切分/清 source_url。
             // 新图整体插在整段占位前（before 为空）或后（其余情况），原占位保持原样。
-            if self.pending_note_image_target(todo_id, block_id)? {
+            if self.pending_image_target(owner, owner_id, block_id)? {
                 let insert_before = before.trim().is_empty();
                 if insert_before {
                     self.conn.execute(
-                        "UPDATE note_blocks SET sort_order = sort_order + 1
-                         WHERE todo_id = ?1 AND sort_order >= ?2 AND deleted_at IS NULL",
-                        rusqlite::params![todo_id, order],
+                        "UPDATE blocks SET sort_order = sort_order + 1
+                         WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order >= ?3
+                           AND deleted_at IS NULL",
+                        rusqlite::params![owner_kind, owner_id, order],
                     )?;
                 } else {
                     self.conn.execute(
-                        "UPDATE note_blocks SET sort_order = sort_order + 1
-                         WHERE todo_id = ?1 AND sort_order > ?2 AND deleted_at IS NULL",
-                        rusqlite::params![todo_id, order],
+                        "UPDATE blocks SET sort_order = sort_order + 1
+                         WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order > ?3
+                           AND deleted_at IS NULL",
+                        rusqlite::params![owner_kind, owner_id, order],
                     )?;
                 }
                 let image_order = if insert_before { order } else { order + 1 };
                 self.conn.execute(
-                    "INSERT INTO note_blocks(todo_id, sort_order, kind, image_hash, image_file)
-                     VALUES (?1, ?2, 'image', ?3, ?4)",
-                    rusqlite::params![todo_id, image_order, hash, rel],
+                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind,
+                         image_hash, image_file, image_origin)
+                     VALUES (?1, ?2, ?3, 'image', ?4, ?5, ?6)",
+                    rusqlite::params![owner_kind, owner_id, image_order, hash, rel, origin],
                 )?;
-                self.ensure_text_block_after_pending(todo_id, 1)?;
+                self.ensure_text_block_after_pending(owner, owner_id, 1)?;
+                self.ensure_trailing_text_block(owner, owner_id)?;
             } else {
                 // PATCH002 建块规则：上段为空 → 原块**改图块**（顶替，不留前导空块）；
                 // 下段为空 → 不留尾块，**但图成为整条最后一块时补一个空文本块**（否则图后无法输入）
@@ -1826,62 +2087,71 @@ impl Storage {
                 let shift = i64::from(keep_before) + i64::from(keep_after) + i64::from(tail_blank);
                 // 该块之后的块后移（腾出新增块的位置）
                 self.conn.execute(
-                    "UPDATE note_blocks SET sort_order = sort_order + ?3
-                     WHERE todo_id = ?1 AND sort_order > ?2 AND deleted_at IS NULL",
-                    rusqlite::params![todo_id, order, shift],
+                    "UPDATE blocks SET sort_order = sort_order + ?4
+                     WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order > ?3
+                       AND deleted_at IS NULL",
+                    rusqlite::params![owner_kind, owner_id, order, shift],
                 )?;
                 let mut next = order + 1;
                 if keep_before {
                     // 原块保留为「上段」文本块，图块插在其后；若它仍是下载中占位，保留 source_url
                     self.conn.execute(
-                        "UPDATE note_blocks SET text = ?2, kind = 'text',
-                             image_hash = NULL, image_file = NULL,
-                             source_url = CASE WHEN ?2 = ?3 AND source_url IS NOT NULL
+                        "UPDATE blocks SET text = ?4, kind = 'text',
+                             image_hash = NULL, image_file = NULL, image_origin = NULL,
+                             source_url = CASE WHEN ?4 = ?5 AND source_url IS NOT NULL
                                                THEN source_url ELSE NULL END,
                              deleted_at = NULL
-                         WHERE id = ?1",
-                        rusqlite::params![block_id, before, PENDING_NOTE_IMAGE_TEXT],
+                         WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                        rusqlite::params![
+                            block_id,
+                            owner_kind,
+                            owner_id,
+                            before,
+                            PENDING_IMAGE_TEXT
+                        ],
                     )?;
                     self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, image_hash, image_file)
-                         VALUES (?1, ?2, 'image', ?3, ?4)",
-                        rusqlite::params![todo_id, next, hash, rel],
+                        "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind,
+                             image_hash, image_file, image_origin)
+                         VALUES (?1, ?2, ?3, 'image', ?4, ?5, ?6)",
+                        rusqlite::params![owner_kind, owner_id, next, hash, rel, origin],
                     )?;
                     next += 1;
                 } else {
                     // 上段为空：原块直接变图块（顶替，不留前导空块）
                     self.conn.execute(
-                        "UPDATE note_blocks SET kind = 'image', text = '',
-                             image_hash = ?2, image_file = ?3, source_url = NULL,
-                             deleted_at = NULL
-                         WHERE id = ?1",
-                        rusqlite::params![block_id, hash, rel],
+                        "UPDATE blocks SET kind = 'image', text = '',
+                             image_hash = ?4, image_file = ?5, image_origin = ?6,
+                             source_url = NULL, deleted_at = NULL
+                         WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                        rusqlite::params![block_id, owner_kind, owner_id, hash, rel, origin],
                     )?;
                 }
                 if keep_after {
                     self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                         VALUES (?1, ?2, 'text', ?3)",
-                        rusqlite::params![todo_id, next, after],
+                        "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                         VALUES (?1, ?2, ?3, 'text', ?4)",
+                        rusqlite::params![owner_kind, owner_id, next, after],
                     )?;
                     next += 1;
                 }
                 if tail_blank {
                     self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                         VALUES (?1, ?2, 'text', '')",
-                        rusqlite::params![todo_id, next],
+                        "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                         VALUES (?1, ?2, ?3, 'text', '')",
+                        rusqlite::params![owner_kind, owner_id, next],
                     )?;
                 }
-                self.ensure_text_block_after_pending(todo_id, 0)?;
+                self.ensure_text_block_after_pending(owner, owner_id, 0)?;
+                self.ensure_trailing_text_block(owner, owner_id)?;
             }
-            self.note_blocks(todo_id)
+            self.blocks(owner, owner_id)
         })();
         match result {
             Ok(saved) => {
                 if let Err(err) = self.commit_transaction("插图写入") {
                     if owns_files {
-                        self.sweep_after_failed_write(images_dir);
+                        self.sweep_after_failed_write(owner, images_dir);
                     }
                     return Err(err);
                 }
@@ -1892,33 +2162,37 @@ impl Storage {
                     crate::diag::warn_diag(&format!("插图事务回滚失败：{rollback}"));
                 }
                 if owns_files {
-                    self.sweep_after_failed_write(images_dir); // PATCH002.46 补偿：刚落下的图不留孤儿
+                    self.sweep_after_failed_write(owner, images_dir); // PATCH002.46 补偿：刚落下的图不留孤儿
                 }
                 Err(err)
             }
         }
     }
 
-    /// FIX017.5：按内容 hash 查已有详情图相对路径（只读 DB，供锁外准备文件前使用）。
-    pub(crate) fn note_image_rel_by_hash(
+    /// FIX017.5 / PL028：按内容 hash 查同 owner 已有图片相对路径（只读 DB，供锁外
+    /// 准备文件前使用；域内复用，不做跨域去重）。
+    pub(crate) fn image_rel_by_hash(
         &self,
+        owner: BlockOwner,
         hash: &str,
     ) -> Result<Option<String>, StorageError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT image_file FROM note_blocks
-                 WHERE image_hash = ?1 AND image_file IS NOT NULL LIMIT 1",
-                [hash],
+                "SELECT image_file FROM blocks
+                 WHERE owner_kind = ?1 AND image_hash = ?2 AND image_file IS NOT NULL
+                 LIMIT 1",
+                rusqlite::params![owner.as_str(), hash],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// 落盘一张详情图（PATCH002.76 变体）：预览由调用方**在 storage 锁外**预生成，
+    /// 落盘一张块图（PATCH002.76 变体）：预览由调用方**在 storage 锁外**预生成，
     /// 锁内只做去重查询 + 写原图/预览，避免后台大图解码堵住 300ms 自动保存。
-    fn write_note_image_prepared(
+    fn write_block_image_prepared(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
         bytes: &[u8],
         orig_name: Option<&str>,
@@ -1926,27 +2200,29 @@ impl Storage {
         preview: Option<&[u8]>,
     ) -> Result<(String, String), StorageError> {
         let hash = fnv1a_hex(bytes);
-        if let Some(rel) = self.note_image_rel_by_hash(&hash)? {
+        if let Some(rel) = self.image_rel_by_hash(owner, &hash)? {
             ensure_existing_image_file(images_dir, &rel, bytes, preview);
             return Ok((hash, rel));
         }
-        let prepared = prepare_note_image_file(images_dir, bytes, orig_name, stamp, preview)?;
+        let prepared =
+            prepare_owner_image_file(owner, images_dir, bytes, orig_name, stamp, preview)?;
         Ok((prepared.hash, prepared.rel))
     }
 
     /// 多段粘贴兼容入口：旧调用方在 storage 锁内直接调用；生产热路径走
-    /// `insert_note_parts_prepared`（preview 在锁外预生成）。
+    /// `insert_block_parts_prepared`（preview 在锁外预生成）。
     #[allow(clippy::too_many_arguments)]
-    pub fn insert_note_parts(
+    pub fn insert_block_parts(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
-        todo_id: i64,
+        owner_id: i64,
         block_id: i64,
         before: &str,
         after: &str,
         parts: &[NotePastePart],
         stamp: &str,
-    ) -> Result<(Vec<NoteBlock>, Vec<i64>), StorageError> {
+    ) -> Result<(Vec<Block>, Vec<i64>), StorageError> {
         let previews: Vec<Option<Vec<u8>>> = parts
             .iter()
             .map(|part| match part {
@@ -1956,8 +2232,8 @@ impl Storage {
                 NotePastePart::Text(_) | NotePastePart::PendingImage { .. } => None,
             })
             .collect();
-        self.insert_note_parts_prepared(
-            images_dir, todo_id, block_id, before, after, parts, stamp, &previews, None,
+        self.insert_block_parts_prepared(
+            owner, images_dir, owner_id, block_id, before, after, parts, stamp, &previews, None,
         )
     }
 
@@ -1966,19 +2242,17 @@ impl Storage {
     /// 同一事务的排序原子性；两阶段拆分会扩大竞态面）。单次输入受 HTML 2MB / 100 块上限
     /// 约束，锁内 I/O 是有界成本；此处不拆事务，作为已登记的性能取舍。
     ///
-    /// 多段粘贴（PATCH002.25；PATCH002.76 扩展远端占位）：把 `block_id` 的文本按
-    /// `before` / `after` 切开，中间按序插入「文本段 / 图段 / 远端图占位段」（保持
-    /// sort_order 连续）→ 返回（新块列表, **与 parts 同序的块 id**）。
-    /// 建块规则沿单图插入同款：上段为空 → 原块**顶替**为序列首段；下段为空 → 不留尾块，
-    /// 但序列末段是图（含远端占位）且其后无块时补一个空文本块；保底 = 结果无文本块则补一个。
-    /// **远端占位按“升级后”口径算文本块**：`texts - pending_count <= 0` 时补空文本块，
-    /// 否则远程图全部成功后整条会变成零文本块。调用方须先校验各图字节与最终块集；
-    /// `parts` 文本段不得含换行；`previews[i]` 与 `parts[i]` 对齐（非图段为 None）。
+    /// 多段粘贴（PL028 泛化）：把 `block_id` 的文本按 `before` / `after` 切开，中间按序
+    /// 插入「文本段 / 图段 / 远端图占位段」（保持 sort_order 连续）→ 返回（新块列表,
+    /// **与 parts 同序的块 id**）。建块规则沿单图插入同款：上段为空 → 原块**顶替**为序列
+    /// 首段；下段为空 → 不留尾块，但序列末段是图（含远端占位）且其后无块时补一个空文本块；
+    /// 保底 = 结果无文本块则补一个。**远端占位按“升级后”口径算文本块**。
     #[allow(clippy::too_many_arguments)]
-    pub fn insert_note_parts_prepared(
+    pub fn insert_block_parts_prepared(
         &self,
+        owner: BlockOwner,
         images_dir: &Path,
-        todo_id: i64,
+        owner_id: i64,
         block_id: i64,
         before: &str,
         after: &str,
@@ -1986,10 +2260,12 @@ impl Storage {
         stamp: &str,
         previews: &[Option<Vec<u8>>],
         prepared_images: Option<&[Option<(String, String)>]>,
-    ) -> Result<(Vec<NoteBlock>, Vec<i64>), StorageError> {
-        // ⓪ 目标块必须先存在（PATCH002.46）：幻影块 id=0 / 跨条目陈旧 id 此前都在**落盘
+    ) -> Result<(Vec<Block>, Vec<i64>), StorageError> {
+        // ⓪ 目标块必须先存在（PATCH002.46）：幻影块 id=0 / 跨宿主陈旧 id 此前都在**落盘
         // 之后**才失败 → 留下孤儿夹（PATCH002.41）；校验前移到任何文件写入之前
-        self.require_note_block(todo_id, block_id)?;
+        self.require_block(owner, owner_id, block_id)?;
+        let owner_kind = owner.as_str();
+        let origin = owner.paste_origin();
         let owns_files = prepared_images.is_none();
         let images: Vec<Option<(String, String)>> = if let Some(prepared) = prepared_images {
             debug_assert_eq!(prepared.len(), parts.len());
@@ -2008,7 +2284,8 @@ impl Storage {
                             let pair = match batch_images.get(&hash) {
                                 Some(pair) => pair.clone(),
                                 None => {
-                                    let pair = self.write_note_image_prepared(
+                                    let pair = self.write_block_image_prepared(
+                                        owner,
                                         images_dir,
                                         bytes,
                                         orig_name.as_deref(),
@@ -2029,52 +2306,55 @@ impl Storage {
                 Ok(())
             })();
             if let Err(err) = written {
-                self.sweep_after_failed_write(images_dir); // 写盘半途失败：补偿清扫（不留半份）
+                self.sweep_after_failed_write(owner, images_dir); // 写盘半途失败：补偿清扫（不留半份）
                 return Err(err);
             }
             images
         };
         if let Err(err) = self.conn.execute_batch("BEGIN") {
             if owns_files {
-                self.sweep_after_failed_write(images_dir);
+                self.sweep_after_failed_write(owner, images_dir);
             }
             return Err(err.into());
         }
-        let result = (|| -> Result<(Vec<NoteBlock>, Vec<i64>), StorageError> {
+        let result = (|| -> Result<(Vec<Block>, Vec<i64>), StorageError> {
             let order: Option<i64> = self
                 .conn
                 .query_row(
-                    "SELECT sort_order FROM note_blocks
-                     WHERE id = ?1 AND todo_id = ?2 AND deleted_at IS NULL",
-                    rusqlite::params![block_id, todo_id],
+                    "SELECT sort_order FROM blocks
+                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND deleted_at IS NULL",
+                    rusqlite::params![block_id, owner_kind, owner_id],
                     |row| row.get(0),
                 )
                 .optional()?;
             let order = order.ok_or(StorageError::NotFound(block_id))?;
             let follows: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM note_blocks
-                 WHERE todo_id = ?1 AND sort_order > ?2 AND deleted_at IS NULL",
-                rusqlite::params![todo_id, order],
+                "SELECT COUNT(*) FROM blocks
+                 WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order > ?3
+                   AND deleted_at IS NULL",
+                rusqlite::params![owner_kind, owner_id, order],
                 |row| row.get(0),
             )?;
             // PATCH002.76：与 parts 同序的块 id——后台任务按 id 精准定位占位块，
             // 不靠 URL 文本反查（重复 URL 会歧义）
             let mut part_ids: Vec<i64> = Vec::with_capacity(parts.len());
             // FIX020.1：pending 占位是后台任务锚点，粘贴只在其前后插入，绝不改写原块。
-            if self.pending_note_image_target(todo_id, block_id)? {
+            if self.pending_image_target(owner, owner_id, block_id)? {
                 let insert_before = before.trim().is_empty();
                 let shift = parts.len() as i64;
                 if insert_before {
                     self.conn.execute(
-                        "UPDATE note_blocks SET sort_order = sort_order + ?3
-                         WHERE todo_id = ?1 AND sort_order >= ?2 AND deleted_at IS NULL",
-                        rusqlite::params![todo_id, order, shift],
+                        "UPDATE blocks SET sort_order = sort_order + ?4
+                         WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order >= ?3
+                           AND deleted_at IS NULL",
+                        rusqlite::params![owner_kind, owner_id, order, shift],
                     )?;
                 } else {
                     self.conn.execute(
-                        "UPDATE note_blocks SET sort_order = sort_order + ?3
-                         WHERE todo_id = ?1 AND sort_order > ?2 AND deleted_at IS NULL",
-                        rusqlite::params![todo_id, order, shift],
+                        "UPDATE blocks SET sort_order = sort_order + ?4
+                         WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order > ?3
+                           AND deleted_at IS NULL",
+                        rusqlite::params![owner_kind, owner_id, order, shift],
                     )?;
                 }
                 let mut next = if insert_before { order } else { order + 1 };
@@ -2082,9 +2362,9 @@ impl Storage {
                     match part {
                         NotePastePart::Text(text) => {
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                                 VALUES (?1, ?2, 'text', ?3)",
-                                rusqlite::params![todo_id, next, text],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                                 VALUES (?1, ?2, ?3, 'text', ?4)",
+                                rusqlite::params![owner_kind, owner_id, next, text],
                             )?;
                             part_ids.push(self.conn.last_insert_rowid());
                             next += 1;
@@ -2092,18 +2372,26 @@ impl Storage {
                         NotePastePart::Image { .. } => {
                             let (hash, rel) = images[i].clone().unwrap_or_default();
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, image_hash, image_file)
-                                 VALUES (?1, ?2, 'image', ?3, ?4)",
-                                rusqlite::params![todo_id, next, hash, rel],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind,
+                                     image_hash, image_file, image_origin)
+                                 VALUES (?1, ?2, ?3, 'image', ?4, ?5, ?6)",
+                                rusqlite::params![owner_kind, owner_id, next, hash, rel, origin],
                             )?;
                             part_ids.push(self.conn.last_insert_rowid());
                             next += 1;
                         }
                         NotePastePart::PendingImage { url } => {
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, text, source_url)
-                                 VALUES (?1, ?2, 'text', ?3, ?4)",
-                                rusqlite::params![todo_id, next, PENDING_NOTE_IMAGE_TEXT, url],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind,
+                                     text, source_url)
+                                 VALUES (?1, ?2, ?3, 'text', ?4, ?5)",
+                                rusqlite::params![
+                                    owner_kind,
+                                    owner_id,
+                                    next,
+                                    PENDING_IMAGE_TEXT,
+                                    url
+                                ],
                             )?;
                             part_ids.push(self.conn.last_insert_rowid());
                             next += 1;
@@ -2114,7 +2402,8 @@ impl Storage {
                     .iter()
                     .filter(|part| matches!(part, NotePastePart::PendingImage { .. }))
                     .count() as i64;
-                self.ensure_text_block_after_pending(todo_id, pending_to_upgrade)?;
+                self.ensure_text_block_after_pending(owner, owner_id, pending_to_upgrade)?;
+                self.ensure_trailing_text_block(owner, owner_id)?;
             } else {
                 let keep_before = !before.trim().is_empty();
                 let keep_after = !after.trim().is_empty();
@@ -2133,21 +2422,28 @@ impl Storage {
                     + i64::from(tail_blank)
                     + parts.len() as i64;
                 self.conn.execute(
-                    "UPDATE note_blocks SET sort_order = sort_order + ?3
-                     WHERE todo_id = ?1 AND sort_order > ?2 AND deleted_at IS NULL",
-                    rusqlite::params![todo_id, order, shift],
+                    "UPDATE blocks SET sort_order = sort_order + ?4
+                     WHERE owner_kind = ?1 AND owner_id = ?2 AND sort_order > ?3
+                       AND deleted_at IS NULL",
+                    rusqlite::params![owner_kind, owner_id, order, shift],
                 )?;
                 let mut next = order + 1;
                 if keep_before {
                     // FIX018.6：占位上下文中插入图片时，上段仍是占位则保留 source_url。
                     self.conn.execute(
-                        "UPDATE note_blocks SET text = ?2, kind = 'text',
-                             image_hash = NULL, image_file = NULL,
-                             source_url = CASE WHEN ?2 = ?3 AND source_url IS NOT NULL
+                        "UPDATE blocks SET text = ?4, kind = 'text',
+                             image_hash = NULL, image_file = NULL, image_origin = NULL,
+                             source_url = CASE WHEN ?4 = ?5 AND source_url IS NOT NULL
                                                THEN source_url ELSE NULL END,
                              deleted_at = NULL
-                         WHERE id = ?1",
-                        rusqlite::params![block_id, before, PENDING_NOTE_IMAGE_TEXT],
+                         WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                        rusqlite::params![
+                            block_id,
+                            owner_kind,
+                            owner_id,
+                            before,
+                            PENDING_IMAGE_TEXT
+                        ],
                     )?;
                 }
                 for (i, part) in parts.iter().enumerate() {
@@ -2157,20 +2453,26 @@ impl Storage {
                         NotePastePart::Text(text) => {
                             if reuse_original {
                                 self.conn.execute(
-                                    "UPDATE note_blocks SET kind = 'text', text = ?2,
-                                         image_hash = NULL, image_file = NULL,
-                                         source_url = CASE WHEN ?2 = ?3 AND source_url IS NOT NULL
+                                    "UPDATE blocks SET kind = 'text', text = ?4,
+                                         image_hash = NULL, image_file = NULL, image_origin = NULL,
+                                         source_url = CASE WHEN ?4 = ?5 AND source_url IS NOT NULL
                                                            THEN source_url ELSE NULL END
-                                     WHERE id = ?1",
-                                    rusqlite::params![block_id, text, PENDING_NOTE_IMAGE_TEXT],
+                                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                                    rusqlite::params![
+                                        block_id,
+                                        owner_kind,
+                                        owner_id,
+                                        text,
+                                        PENDING_IMAGE_TEXT
+                                    ],
                                 )?;
                                 part_ids.push(block_id);
                                 continue;
                             }
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                                 VALUES (?1, ?2, 'text', ?3)",
-                                rusqlite::params![todo_id, next, text],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                                 VALUES (?1, ?2, ?3, 'text', ?4)",
+                                rusqlite::params![owner_kind, owner_id, next, text],
                             )?;
                             part_ids.push(self.conn.last_insert_rowid());
                             next += 1;
@@ -2179,19 +2481,22 @@ impl Storage {
                             let (hash, rel) = images[i].clone().unwrap_or_default();
                             if reuse_original {
                                 self.conn.execute(
-                                    "UPDATE note_blocks SET kind = 'image', text = '',
-                                         image_hash = ?2, image_file = ?3, source_url = NULL,
-                                         deleted_at = NULL
-                                     WHERE id = ?1",
-                                    rusqlite::params![block_id, hash, rel],
+                                    "UPDATE blocks SET kind = 'image', text = '',
+                                         image_hash = ?4, image_file = ?5, image_origin = ?6,
+                                         source_url = NULL, deleted_at = NULL
+                                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                                    rusqlite::params![
+                                        block_id, owner_kind, owner_id, hash, rel, origin
+                                    ],
                                 )?;
                                 part_ids.push(block_id);
                                 continue;
                             }
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, image_hash, image_file)
-                                 VALUES (?1, ?2, 'image', ?3, ?4)",
-                                rusqlite::params![todo_id, next, hash, rel],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind,
+                                     image_hash, image_file, image_origin)
+                                 VALUES (?1, ?2, ?3, 'image', ?4, ?5, ?6)",
+                                rusqlite::params![owner_kind, owner_id, next, hash, rel, origin],
                             )?;
                             part_ids.push(self.conn.last_insert_rowid());
                             next += 1;
@@ -2199,18 +2504,32 @@ impl Storage {
                         NotePastePart::PendingImage { url } => {
                             if reuse_original {
                                 self.conn.execute(
-                                    "UPDATE note_blocks SET kind = 'text', text = ?2,
-                                         image_hash = NULL, image_file = NULL, source_url = ?3
-                                     WHERE id = ?1",
-                                    rusqlite::params![block_id, PENDING_NOTE_IMAGE_TEXT, url],
+                                    "UPDATE blocks SET kind = 'text', text = ?4,
+                                         image_hash = NULL, image_file = NULL, image_origin = NULL,
+                                         source_url = ?5
+                                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+                                    rusqlite::params![
+                                        block_id,
+                                        owner_kind,
+                                        owner_id,
+                                        PENDING_IMAGE_TEXT,
+                                        url
+                                    ],
                                 )?;
                                 part_ids.push(block_id);
                                 continue;
                             }
                             self.conn.execute(
-                                "INSERT INTO note_blocks(todo_id, sort_order, kind, text, source_url)
-                                 VALUES (?1, ?2, 'text', ?3, ?4)",
-                                rusqlite::params![todo_id, next, PENDING_NOTE_IMAGE_TEXT, url],
+                                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind,
+                                     text, source_url)
+                                 VALUES (?1, ?2, ?3, 'text', ?4, ?5)",
+                                rusqlite::params![
+                                    owner_kind,
+                                    owner_id,
+                                    next,
+                                    PENDING_IMAGE_TEXT,
+                                    url
+                                ],
                             )?;
                             part_ids.push(self.conn.last_insert_rowid());
                             next += 1;
@@ -2219,29 +2538,30 @@ impl Storage {
                 }
                 if keep_after {
                     self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                         VALUES (?1, ?2, 'text', ?3)",
-                        rusqlite::params![todo_id, next, after],
+                        "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                         VALUES (?1, ?2, ?3, 'text', ?4)",
+                        rusqlite::params![owner_kind, owner_id, next, after],
                     )?;
                     next += 1;
                 }
                 if tail_blank {
                     self.conn.execute(
-                        "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-                         VALUES (?1, ?2, 'text', '')",
-                        rusqlite::params![todo_id, next],
+                        "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                         VALUES (?1, ?2, ?3, 'text', '')",
+                        rusqlite::params![owner_kind, owner_id, next],
                     )?;
                 }
-                self.ensure_text_block_after_pending(todo_id, pending_count)?;
+                self.ensure_text_block_after_pending(owner, owner_id, pending_count)?;
+                self.ensure_trailing_text_block(owner, owner_id)?;
             }
-            let saved = self.note_blocks(todo_id)?;
+            let saved = self.blocks(owner, owner_id)?;
             Ok((saved, part_ids))
         })();
         match result {
             Ok((saved, part_ids)) => {
                 if let Err(err) = self.commit_transaction("多段粘贴") {
                     if owns_files {
-                        self.sweep_after_failed_write(images_dir);
+                        self.sweep_after_failed_write(owner, images_dir);
                     }
                     return Err(err);
                 }
@@ -2252,77 +2572,86 @@ impl Storage {
                     crate::diag::warn_diag(&format!("多段粘贴事务回滚失败：{rollback}"));
                 }
                 if owns_files {
-                    self.sweep_after_failed_write(images_dir); // PATCH002.46 补偿：刚落下的图不留孤儿
+                    self.sweep_after_failed_write(owner, images_dir); // PATCH002.46 补偿：刚落下的图不留孤儿
                 }
                 Err(err)
             }
         }
     }
 
-    /// FIX020.1：判断目标块是否仍是待下载占位（文本 + 哨兵 + source_url 三条件）。
+    /// FIX020.1 / PL028：判断目标块是否仍是待下载占位（文本 + 哨兵 + source_url 三条件）。
     /// 粘贴与保存路径据此把 pending 块当作不可拆分原子，避免后台任务按旧 block_id 失配。
-    pub(crate) fn pending_note_image_target(
+    pub(crate) fn pending_image_target(
         &self,
-        todo_id: i64,
+        owner: BlockOwner,
+        owner_id: i64,
         block_id: i64,
     ) -> Result<bool, StorageError> {
         let current: Option<(String, String, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT kind, text, source_url FROM note_blocks
-                 WHERE id = ?1 AND todo_id = ?2 AND deleted_at IS NULL",
-                rusqlite::params![block_id, todo_id],
+                "SELECT kind, text, source_url FROM blocks
+                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND deleted_at IS NULL",
+                rusqlite::params![block_id, owner.as_str(), owner_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         Ok(current.is_some_and(|(kind, text, source)| {
-            kind == "text" && text == PENDING_NOTE_IMAGE_TEXT && source.is_some()
+            kind == "text" && text == PENDING_IMAGE_TEXT && source.is_some()
         }))
     }
 
     /// FIX017.5：后台图前先锁内确认占位仍匹配（锁外准备文件前）。
-    pub(crate) fn pending_note_image_matches(
+    pub(crate) fn pending_image_matches(
         &self,
-        todo_id: i64,
+        owner: BlockOwner,
+        owner_id: i64,
         block_id: i64,
         expected_url: &str,
     ) -> Result<bool, StorageError> {
         let current: Option<(String, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT text, source_url FROM note_blocks
-                 WHERE id = ?1 AND todo_id = ?2 AND kind = 'text' AND deleted_at IS NULL",
-                rusqlite::params![block_id, todo_id],
+                "SELECT text, source_url FROM blocks
+                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3
+                   AND kind = 'text' AND deleted_at IS NULL",
+                rusqlite::params![block_id, owner.as_str(), owner_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         Ok(current.is_some_and(|(text, source)| {
-            text == PENDING_NOTE_IMAGE_TEXT && source.as_deref() == Some(expected_url)
+            text == PENDING_IMAGE_TEXT && source.as_deref() == Some(expected_url)
         }))
     }
 
-    /// FIX019.6：保证 todo 至少有一个 active 文本块。后台图升级后若原占位是唯一文本块，
+    /// FIX019.6：保证 owner 至少有一个 active 文本块。后台图升级后若原占位是唯一文本块，
     /// 升级会把 DB 留在“仅图块”状态；此处只在明确升级路径补一个空文本块，普通保存仍由
     /// 前端 `normalizeBlocks` 负责，避免两边重复补块。
-    fn ensure_active_text_block(&self, todo_id: i64) -> Result<(), StorageError> {
+    fn ensure_active_text_block(
+        &self,
+        owner: BlockOwner,
+        owner_id: i64,
+    ) -> Result<(), StorageError> {
+        let owner_kind = owner.as_str();
         let has_text: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM note_blocks
-             WHERE todo_id = ?1 AND kind = 'text' AND deleted_at IS NULL)",
-            [todo_id],
+            "SELECT EXISTS(SELECT 1 FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2 AND kind = 'text' AND deleted_at IS NULL)",
+            rusqlite::params![owner_kind, owner_id],
             |row| row.get(0),
         )?;
         if has_text {
             return Ok(());
         }
         let next_order: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM note_blocks WHERE todo_id = ?1",
-            [todo_id],
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2",
+            rusqlite::params![owner_kind, owner_id],
             |row| row.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-             VALUES (?1, ?2, 'text', '')",
-            rusqlite::params![todo_id, next_order],
+            "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+             VALUES (?1, ?2, ?3, 'text', '')",
+            rusqlite::params![owner_kind, owner_id, next_order],
         )?;
         Ok(())
     }
@@ -2331,39 +2660,77 @@ impl Storage {
     /// `pending_to_upgrade` = 本次会被后台任务改成图块的文本行数；普通保存传 0。
     fn ensure_text_block_after_pending(
         &self,
-        todo_id: i64,
+        owner: BlockOwner,
+        owner_id: i64,
         pending_to_upgrade: i64,
     ) -> Result<(), StorageError> {
+        let owner_kind = owner.as_str();
         let texts: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM note_blocks
-             WHERE todo_id = ?1 AND kind = 'text' AND deleted_at IS NULL",
-            [todo_id],
+            "SELECT COUNT(*) FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2 AND kind = 'text' AND deleted_at IS NULL",
+            rusqlite::params![owner_kind, owner_id],
             |row| row.get(0),
         )?;
         if texts - pending_to_upgrade > 0 {
             return Ok(());
         }
         let last: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM note_blocks
-             WHERE todo_id = ?1 AND deleted_at IS NULL",
-            [todo_id],
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2 AND deleted_at IS NULL",
+            rusqlite::params![owner_kind, owner_id],
             |row| row.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO note_blocks(todo_id, sort_order, kind, text)
-             VALUES (?1, ?2, 'text', '')",
-            rusqlite::params![todo_id, last],
+            "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+             VALUES (?1, ?2, ?3, 'text', '')",
+            rusqlite::params![owner_kind, owner_id, last],
         )?;
         Ok(())
     }
 
-    /// 后台下载成功（PATCH002.76）：占位文本块 → 图块。条件更新（文本仍为占位、
-    /// source_url 仍匹配）防用户已编辑/删除；失败返回 None，文件由补偿清扫回收。
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn complete_pending_note_image(
+    /// PL028：保证末块不是图块（图后必须可继续输入）。后台升级 / pending 粘贴路径会
+    /// 把占位或尾部改成图块，这里补一个尾部空文本块；普通保存仍由前端在保存点归一化。
+    fn ensure_trailing_text_block(
         &self,
+        owner: BlockOwner,
+        owner_id: i64,
+    ) -> Result<(), StorageError> {
+        let owner_kind = owner.as_str();
+        let last_kind: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT kind FROM blocks
+                 WHERE owner_kind = ?1 AND owner_id = ?2 AND deleted_at IS NULL
+                 ORDER BY sort_order DESC, id DESC LIMIT 1",
+                rusqlite::params![owner_kind, owner_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if last_kind.as_deref() != Some("image") {
+            return Ok(());
+        }
+        let next: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM blocks
+             WHERE owner_kind = ?1 AND owner_id = ?2 AND deleted_at IS NULL",
+            rusqlite::params![owner_kind, owner_id],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+             VALUES (?1, ?2, ?3, 'text', '')",
+            rusqlite::params![owner_kind, owner_id, next],
+        )?;
+        Ok(())
+    }
+
+    /// 后台下载成功（PATCH002.76 / PL028 泛化）：占位文本块 → 图块。条件更新（文本仍为
+    /// 占位、source_url 仍匹配）防用户已编辑/删除；失败返回 None，文件由补偿清扫回收。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn complete_pending_image(
+        &self,
+        owner: BlockOwner,
         images_dir: &Path,
-        todo_id: i64,
+        owner_id: i64,
         block_id: i64,
         expected_url: &str,
         bytes: &[u8],
@@ -2372,20 +2739,22 @@ impl Storage {
         stamp: &str,
         prepared: Option<&PreparedImageFile>,
         existing_rel: Option<&str>,
-    ) -> Result<Option<NoteBlock>, StorageError> {
+    ) -> Result<Option<Block>, StorageError> {
+        let owner_kind = owner.as_str();
         let current: Option<(String, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT text, source_url FROM note_blocks
-                 WHERE id = ?1 AND todo_id = ?2 AND kind = 'text' AND deleted_at IS NULL",
-                rusqlite::params![block_id, todo_id],
+                "SELECT text, source_url FROM blocks
+                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3
+                   AND kind = 'text' AND deleted_at IS NULL",
+                rusqlite::params![block_id, owner_kind, owner_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         let Some((text, source)) = current else {
             return Ok(None);
         };
-        if text != PENDING_NOTE_IMAGE_TEXT || source.as_deref() != Some(expected_url) {
+        if text != PENDING_IMAGE_TEXT || source.as_deref() != Some(expected_url) {
             return Ok(None);
         }
         let owns_files = prepared.is_none() && existing_rel.is_none();
@@ -2394,44 +2763,52 @@ impl Storage {
         } else if let Some(file) = prepared {
             (file.hash.clone(), file.rel.clone())
         } else {
-            match self.write_note_image_prepared(images_dir, bytes, orig_name, stamp, preview) {
+            match self
+                .write_block_image_prepared(owner, images_dir, bytes, orig_name, stamp, preview)
+            {
                 Ok(pair) => pair,
                 Err(err) => {
-                    self.sweep_after_failed_write(images_dir);
+                    self.sweep_after_failed_write(owner, images_dir);
                     return Err(err);
                 }
             }
         };
+        let origin = owner.paste_origin();
         if let Err(err) = self.conn.execute_batch("BEGIN") {
             if owns_files {
-                self.sweep_after_failed_write(images_dir);
+                self.sweep_after_failed_write(owner, images_dir);
             }
             return Err(StorageError::Sqlite(err));
         }
-        let result = (|| -> Result<Option<NoteBlock>, StorageError> {
+        let result = (|| -> Result<Option<Block>, StorageError> {
             let changed = self.conn.execute(
-                "UPDATE note_blocks SET kind = 'image', text = '',
-                     image_hash = ?3, image_file = ?4, source_url = ?5, deleted_at = NULL
-                 WHERE id = ?1 AND todo_id = ?2 AND kind = 'text' AND text = ?6
-                   AND source_url = ?5 AND deleted_at IS NULL",
+                "UPDATE blocks SET kind = 'image', text = '',
+                     image_hash = ?4, image_file = ?5, image_origin = ?6,
+                     source_url = ?7, deleted_at = NULL
+                 WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3
+                   AND kind = 'text' AND text = ?8 AND source_url = ?7
+                   AND deleted_at IS NULL",
                 rusqlite::params![
                     block_id,
-                    todo_id,
+                    owner_kind,
+                    owner_id,
                     hash,
                     rel,
+                    origin,
                     expected_url,
-                    PENDING_NOTE_IMAGE_TEXT
+                    PENDING_IMAGE_TEXT
                 ],
             )?;
             if changed == 0 {
                 return Ok(None);
             }
-            self.ensure_active_text_block(todo_id)?;
+            self.ensure_active_text_block(owner, owner_id)?;
+            self.ensure_trailing_text_block(owner, owner_id)?;
             // 更新已成功：直接按已知值构造返回，不再做一次可能失败的读回；
             // 否则“更新成功但读回失败”会让调用方误判为未提交并清理已引用文件。
-            Ok(Some(NoteBlock {
+            Ok(Some(Block {
                 id: block_id,
-                kind: NoteBlockKind::Image,
+                kind: BlockKind::Image,
                 text: String::new(),
                 image_file: Some(rel),
             }))
@@ -2440,7 +2817,7 @@ impl Storage {
             Ok(Some(block)) => {
                 if let Err(err) = self.commit_transaction("远端图升级") {
                     if owns_files {
-                        self.sweep_after_failed_write(images_dir);
+                        self.sweep_after_failed_write(owner, images_dir);
                     }
                     return Err(err);
                 }
@@ -2451,7 +2828,7 @@ impl Storage {
                     crate::diag::warn_diag(&format!("远端图升级事务回滚失败：{rollback}"));
                 }
                 if owns_files {
-                    self.sweep_after_failed_write(images_dir);
+                    self.sweep_after_failed_write(owner, images_dir);
                 }
                 Ok(None)
             }
@@ -2460,132 +2837,210 @@ impl Storage {
                     crate::diag::warn_diag(&format!("远端图升级事务回滚失败：{rollback}"));
                 }
                 if owns_files {
-                    self.sweep_after_failed_write(images_dir);
+                    self.sweep_after_failed_write(owner, images_dir);
                 }
                 Err(err)
             }
         }
     }
 
-    /// 后台下载失败（PATCH002.76）：占位文本块 → URL 文本；保留 `source_url` 供
-    /// `set_note_blocks` 识别迟到的“下载中…”保存。返回是否命中（用户已编辑/删除 = false）。
-    pub fn fail_pending_note_image(
+    /// 后台下载失败（PATCH002.76 / PL028 泛化）：占位文本块 → URL 文本；保留
+    /// `source_url` 供 `set_blocks` 识别迟到的“下载中…”保存。返回是否命中。
+    pub fn fail_pending_image(
         &self,
-        todo_id: i64,
+        owner: BlockOwner,
+        owner_id: i64,
         block_id: i64,
         url: &str,
     ) -> Result<bool, StorageError> {
         let changed = self.conn.execute(
-            "UPDATE note_blocks SET text = ?3, source_url = ?3
-             WHERE id = ?1 AND todo_id = ?2 AND kind = 'text' AND text = ?4
-               AND source_url = ?3 AND deleted_at IS NULL",
-            rusqlite::params![block_id, todo_id, url, PENDING_NOTE_IMAGE_TEXT],
+            "UPDATE blocks SET text = ?4, source_url = ?4
+             WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3
+               AND kind = 'text' AND text = ?5 AND source_url = ?4 AND deleted_at IS NULL",
+            rusqlite::params![block_id, owner.as_str(), owner_id, url, PENDING_IMAGE_TEXT],
         )?;
         Ok(changed > 0)
     }
 
-    /// 启动清扫（PATCH002.76）：上次进程退出时仍在“下载中…”的占位 → URL 文本；
-    /// 不做续传（用户定案）。返回清理行数。
-    fn degrade_pending_note_images(&self) -> Result<usize, StorageError> {
+    /// 启动清扫（PATCH002.76 / PL028 三域统一）：上次进程退出时仍在“下载中…”的占位 →
+    /// URL 文本；不做续传（用户定案）。返回清理行数。
+    fn degrade_pending_images(&self) -> Result<usize, StorageError> {
         let changed = self.conn.execute(
-            "UPDATE note_blocks SET text = source_url, source_url = NULL
+            "UPDATE blocks SET text = source_url, source_url = NULL
              WHERE kind = 'text' AND text = ?1 AND source_url IS NOT NULL
                AND deleted_at IS NULL",
-            [PENDING_NOTE_IMAGE_TEXT],
+            [PENDING_IMAGE_TEXT],
         )?;
         // FIX018.6：source_url 因旧路径/软删除丢失的孤儿占位也要降级，不能永久“下载中…”。
         let orphaned = self.conn.execute(
-            "UPDATE note_blocks SET text = ?2, source_url = NULL
+            "UPDATE blocks SET text = ?2, source_url = NULL
              WHERE kind = 'text' AND text = ?1 AND source_url IS NULL
                AND deleted_at IS NULL",
-            [PENDING_NOTE_IMAGE_TEXT, DEGRADED_NOTE_IMAGE_TEXT],
+            [PENDING_IMAGE_TEXT, DEGRADED_IMAGE_TEXT],
         )?;
         Ok(changed + orphaned)
     }
 
-    /// 详情块重排（图块拖拽落点提交）：id 集合须与该 todo 现存块完全一致（长度/幽灵/重复），
+    /// 块重排（图块拖拽落点提交）：id 集合须与该 owner 现存块完全一致（长度/幽灵/重复），
     /// 通过则按序 UPDATE sort_order（沿 reorder_todos 先例）。
     /// **不自行补块**（PATCH002.56 口径改定 2026-10-19）：末块不变量由**前端在保存点**唯一负责
-    pub fn reorder_note_blocks(&self, todo_id: i64, ids: &[i64]) -> Result<(), StorageError> {
+    pub fn reorder_blocks(
+        &self,
+        owner: BlockOwner,
+        owner_id: i64,
+        ids: &[i64],
+    ) -> Result<(), StorageError> {
+        let owner_kind = owner.as_str();
         // FIX014.11：集合校验与全部 UPDATE 同事务——中途失败不得留下部分新序。
         self.conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<(), StorageError> {
             let mut existing: Vec<i64> = self
                 .conn
-                .prepare("SELECT id FROM note_blocks WHERE todo_id = ?1 AND deleted_at IS NULL")?
-                .query_map([todo_id], |row| row.get(0))?
+                .prepare(
+                    "SELECT id FROM blocks
+                     WHERE owner_kind = ?1 AND owner_id = ?2 AND deleted_at IS NULL",
+                )?
+                .query_map(rusqlite::params![owner_kind, owner_id], |row| row.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             existing.sort_unstable();
-            Self::validate_reorder_ids(ids, &existing, "详情块集")?;
+            Self::validate_reorder_ids(ids, &existing, "块集")?;
             for (i, id) in ids.iter().enumerate() {
                 self.conn.execute(
-                    "UPDATE note_blocks SET sort_order = ?2
-                     WHERE id = ?1 AND deleted_at IS NULL",
-                    rusqlite::params![id, i as i64],
+                    "UPDATE blocks SET sort_order = ?4
+                     WHERE id = ?1 AND owner_kind = ?2 AND owner_id = ?3
+                       AND deleted_at IS NULL",
+                    rusqlite::params![id, owner_kind, owner_id, i as i64],
                 )?;
             }
             Ok(())
         })();
         match result {
             Ok(()) => {
-                self.commit_transaction("详情块重排")?;
+                self.commit_transaction("块重排")?;
                 Ok(())
             }
             Err(err) => {
                 if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
-                    crate::diag::warn_diag(&format!("详情块重排事务回滚失败：{rollback}"));
+                    crate::diag::warn_diag(&format!("块重排事务回滚失败：{rollback}"));
                 }
                 Err(err)
             }
         }
     }
 
-    /// 气泡行映射（get/list 共用，FIX008.9 收敛双份闭包；镜像 todo row_to_item 形态）。
-    /// kind 值域由自有写入收敛（'text'/'image' 字面量），未知值宽容回落 Text
-    fn row_to_bubble(row: &rusqlite::Row<'_>) -> rusqlite::Result<BubbleItem> {
+    /// 气泡预览行映射（get/list 共用）：首块派生前台字段 + 含图布尔。
+    /// 首块为图 → 占位文案（截图/文件按 origin + 落盘路径派生）；无块 → 空文本。
+    fn row_to_bubble_preview(row: &rusqlite::Row<'_>) -> rusqlite::Result<BubbleItem> {
+        let first_kind: Option<String> = row.get(1)?;
+        let first_text: Option<String> = row.get(2)?;
+        let first_file: Option<String> = row.get(3)?;
+        let first_origin: Option<String> = row.get(4)?;
+        let has_image = row.get::<_, i64>(5)? != 0;
+        let kind = match first_kind.as_deref() {
+            Some("image") => BubbleKind::Image,
+            _ => BubbleKind::Text,
+        };
+        let text = match kind {
+            BubbleKind::Image => image_placeholder(first_origin.as_deref(), first_file.as_deref()),
+            BubbleKind::Text => first_text.unwrap_or_default(),
+        };
         Ok(BubbleItem {
             id: row.get(0)?,
-            text: row.get(1)?,
-            kind: match row.get::<_, String>(2)?.as_str() {
-                "image" => crate::bubble::BubbleKind::Image,
-                _ => crate::bubble::BubbleKind::Text,
-            },
+            text,
+            kind,
+            has_image,
         })
     }
 
-    /// 新增气泡（文本须先经 bubble::validate_bubble_text 校验，且调用方须传
-    /// **trim 后**文本——trim 执行点在命令层，直调本方法绕过命令层即失守此契约，
-    /// FIX008.9 显形；重复文本拒入库返回 Duplicate——PL015.5 去重裁决，手动捕获
-    /// 与热键捕获两入口天然同规）；
-    /// sort_order = 现存最小值 − 1（**排头插入**——design captureBubble unshift 语义：
-    /// 新捕获的气泡永远在最上，升序输出即新在前；拖拽重排后取 MIN−1 依然排头）
-    pub fn add_bubble(&self, text: &str) -> Result<BubbleAddOutcome, StorageError> {
-        let dup: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM bubbles WHERE text = ?1",
-            [text],
-            |row| row.get(0),
-        )?;
-        if dup > 0 {
-            return Ok(BubbleAddOutcome::Duplicate);
-        }
-        self.conn.execute(
-            "INSERT INTO bubbles(text, sort_order)
-             VALUES (?1, (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM bubbles))",
-            [text],
-        )?;
-        Ok(BubbleAddOutcome::Added(BubbleItem {
-            id: self.conn.last_insert_rowid(),
-            text: text.to_string(),
-            kind: crate::bubble::BubbleKind::Text,
-        }))
+    /// 气泡预览查询列（get/list 共用；单查询取首块 + 含图，避免 N+1）：
+    /// 首块 kind/text/file/origin 用相关子查询，has_image 用 EXISTS。
+    const BUBBLE_PREVIEW_COLUMNS: &str = "
+        b.id,
+        (SELECT kind FROM blocks bl
+          WHERE bl.owner_kind = 'bubble' AND bl.owner_id = b.id AND bl.deleted_at IS NULL
+          ORDER BY bl.sort_order, bl.id LIMIT 1),
+        (SELECT text FROM blocks bl
+          WHERE bl.owner_kind = 'bubble' AND bl.owner_id = b.id AND bl.deleted_at IS NULL
+          ORDER BY bl.sort_order, bl.id LIMIT 1),
+        (SELECT image_file FROM blocks bl
+          WHERE bl.owner_kind = 'bubble' AND bl.owner_id = b.id AND bl.deleted_at IS NULL
+          ORDER BY bl.sort_order, bl.id LIMIT 1),
+        (SELECT image_origin FROM blocks bl
+          WHERE bl.owner_kind = 'bubble' AND bl.owner_id = b.id AND bl.deleted_at IS NULL
+          ORDER BY bl.sort_order, bl.id LIMIT 1),
+        EXISTS(SELECT 1 FROM blocks bl
+          WHERE bl.owner_kind = 'bubble' AND bl.owner_id = b.id
+            AND bl.kind = 'image' AND bl.deleted_at IS NULL)";
+
+    /// 气泡列表：按 sort_order 升序（拖拽序；新捕获排头插入 = 展示序与实验场
+    /// unshift 语义一致，历史 id 倒序语义由迁移回填保持）；预览 = 首块派生。
+    pub fn list_bubbles(&self) -> Result<Vec<BubbleItem>, StorageError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM bubbles b ORDER BY b.sort_order ASC, b.id ASC",
+            Self::BUBBLE_PREVIEW_COLUMNS
+        ))?;
+        let rows = stmt.query_map([], Self::row_to_bubble_preview)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 新增图片气泡兼容入口：旧调用方在 storage 锁内直接调用；生产热路径走
-    /// `add_image_bubble_prepared`（preview 在锁外预生成）。
+    /// 读取单条气泡预览（复制回 / 捕获回执取数源）；不存在返回 NotFound
+    pub fn get_bubble(&self, id: i64) -> Result<BubbleItem, StorageError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM bubbles b WHERE b.id = ?1",
+                    Self::BUBBLE_PREVIEW_COLUMNS
+                ),
+                rusqlite::params![id],
+                Self::row_to_bubble_preview,
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound(id),
+                other => StorageError::Sqlite(other),
+            })
+    }
+
+    /// 气泡详情块（owner=bubble；只读渲染与复制回取数源）
+    pub fn bubble_blocks(&self, id: i64) -> Result<Vec<Block>, StorageError> {
+        self.blocks(BlockOwner::Bubble, id)
+    }
+
+    /// 气泡全部图块（block_id, image_file, image_origin；复制回按来源分派）
+    pub fn bubble_image_blocks(
+        &self,
+        id: i64,
+    ) -> Result<Vec<(i64, String, Option<String>)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, image_file, image_origin FROM blocks
+             WHERE owner_kind = 'bubble' AND owner_id = ?1 AND kind = 'image'
+               AND image_file IS NOT NULL AND deleted_at IS NULL
+             ORDER BY sort_order, id",
+        )?;
+        let rows = stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// FIX017.11：按 hash 取已有气泡图相对路径（duplicate 自愈用；域内复用）。
+    pub(crate) fn bubble_image_rel_by_hash(
+        &self,
+        hash: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.image_rel_by_hash(BlockOwner::Bubble, hash)
+    }
+
+    /// 新增文本气泡（旧单文本入口；PL028 起按整条签名去重 + 写 blocks）。
+    pub fn add_bubble(&self, text: &str) -> Result<BubbleAddOutcome, StorageError> {
+        let spec = NewBlockSpec::text(text);
+        self.add_bubble_with_blocks(&[spec])
+    }
+
+    /// 新增图片气泡（PL025 落盘化 / PL028 块化）：算内容哈希 → 落盘（未预生成时）→
+    /// 写「图块 + 尾部空文本块」（块不变量：末块不为图）。`orig_name` = 文件来源原名
+    /// （None = 截图）；bytes 须先过 clipboard_image::prepare_captured_image。
     pub fn add_image_bubble(
         &self,
         images_dir: &Path,
-        text: &str,
+        _text: &str,
         bytes: &[u8],
         orig_name: Option<&str>,
         stamp: &str,
@@ -2593,7 +3048,6 @@ impl Storage {
         let preview = crate::clipboard_image::generate_preview(bytes);
         self.add_image_bubble_prepared(
             images_dir,
-            text,
             bytes,
             orig_name,
             stamp,
@@ -2602,165 +3056,161 @@ impl Storage {
         )
     }
 
-    /// FIX017.5：按内容 hash 判断气泡图是否已存在（锁内只读）。
-    pub(crate) fn bubble_image_hash_exists(&self, hash: &str) -> Result<bool, StorageError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM bubbles WHERE kind = 'image' AND image_hash = ?1",
-            [hash],
-            |row| row.get(0),
-        )?;
-        Ok(count > 0)
-    }
-
-    /// FIX017.11：按 hash 取已有气泡图相对路径（duplicate 自愈用）。
-    pub(crate) fn bubble_image_rel_by_hash(
-        &self,
-        hash: &str,
-    ) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT image_file FROM bubbles
-                 WHERE kind = 'image' AND image_hash = ?1 AND image_file IS NOT NULL
-                 LIMIT 1",
-                [hash],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    /// 新增图片气泡（PL025 落盘化）：算内容哈希（FNV-1a）→ 查重（同 hash 已在库返
-    /// Duplicate）→ 事务内 INSERT 取 id → 写盘 `bubble_{stamp}_{n}/{内层名}` +
-    /// 写入锁外预生成的预览 → UPDATE image_file（**相对路径含子目录**）。排头插入同 add_bubble。
-    /// `orig_name` = 文件来源原名（None = 截图）；bytes 须先过
-    /// clipboard_image::prepare_captured_image（格式嗅探与预览执行点在命令层）。
-    #[allow(clippy::too_many_arguments)]
+    /// 新增图片气泡（预览/文件可锁外预生成）：同内容同签名去重；命中 Duplicate 时
+    /// 调用方负责清理本次预生成文件。
     pub(crate) fn add_image_bubble_prepared(
         &self,
         images_dir: &Path,
-        text: &str,
         bytes: &[u8],
         orig_name: Option<&str>,
         stamp: &str,
         preview: Option<&[u8]>,
         prepared: Option<&PreparedImageFile>,
     ) -> Result<BubbleAddOutcome, StorageError> {
-        let hash = fnv1a_hex(bytes);
-        let dup: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM bubbles WHERE kind = 'image' AND image_hash = ?1",
-            [&hash],
-            |row| row.get(0),
-        )?;
-        if dup > 0 {
-            return Ok(BubbleAddOutcome::Duplicate);
-        }
-        let source = if orig_name.is_some() {
+        let origin = if orig_name.is_some() {
             "file"
         } else {
             "screenshot"
         };
-        let owns_files = prepared.is_none();
-        let (inner, dir, rel) = if let Some(file) = prepared {
-            (
-                file.rel
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("image.png")
-                    .to_string(),
-                images_dir.join(&file.folder),
-                file.rel.clone(),
-            )
+        let prepared_new: Option<PreparedImageFile> = if prepared.is_some() {
+            None
         } else {
-            let folder = next_seq_folder(images_dir, "bubble", stamp)?;
-            let seq = folder.rsplit('_').next().unwrap_or("1");
-            let inner = image_inner_name(orig_name, stamp, seq);
-            (
-                inner.clone(),
-                images_dir.join(&folder),
-                format!("{folder}/{inner}"),
-            )
+            Some(prepare_owner_image_file(
+                BlockOwner::Bubble,
+                images_dir,
+                bytes,
+                orig_name,
+                stamp,
+                preview,
+            )?)
         };
-        if let Err(err) = self.conn.execute_batch("BEGIN") {
-            if owns_files {
-                Self::cleanup_failed_image_folder(&dir);
+        let (hash, rel) = match prepared {
+            Some(file) => (file.hash.clone(), file.rel.clone()),
+            None => {
+                let file = prepared_new.as_ref().expect("未提供 prepared 时必已落盘");
+                (file.hash.clone(), file.rel.clone())
             }
-            return Err(err.into());
+        };
+        let result = {
+            let specs = [
+                NewBlockSpec {
+                    kind: BlockKind::Image,
+                    text: String::new(),
+                    image_hash: Some(hash.clone()),
+                    image_file: Some(rel.clone()),
+                    image_origin: Some(origin),
+                    source_url: None,
+                },
+                NewBlockSpec::text(""),
+            ];
+            self.add_bubble_with_blocks(&specs)
+        };
+        if !matches!(result, Ok(BubbleAddOutcome::Added(_))) {
+            if let Some(file) = &prepared_new {
+                cleanup_prepared_image(images_dir, file);
+            }
         }
-        let result = (|| -> Result<BubbleAddOutcome, StorageError> {
+        result
+    }
+
+    /// 新块规格 → 签名序列（与库内签名同构比较）
+    fn specs_signature(specs: &[NewBlockSpec]) -> Vec<BlockSig> {
+        specs
+            .iter()
+            .map(|spec| BlockSig {
+                kind: match spec.kind {
+                    BlockKind::Text => "text".to_string(),
+                    BlockKind::Image => "image".to_string(),
+                },
+                text: spec.text.clone(),
+                image_hash: spec.image_hash.clone(),
+                source_url: spec.source_url.clone(),
+            })
+            .collect()
+    }
+
+    /// 以新块序列新增气泡（PL028 捕获单点）：事务内**整条签名去重** → 插入薄壳 +
+    /// 全部块（排头 sort_order）→ 返回派生预览。文件由调用方负责准备/清理。
+    pub fn add_bubble_with_blocks(
+        &self,
+        specs: &[NewBlockSpec],
+    ) -> Result<BubbleAddOutcome, StorageError> {
+        let wanted = Self::specs_signature(specs);
+        self.conn.execute_batch("BEGIN")?;
+        let result = (|| -> Result<Option<i64>, StorageError> {
+            let mut existing: HashMap<i64, Vec<BlockSig>> = HashMap::new();
+            {
+                let mut stmt = self.conn.prepare(
+                    "SELECT owner_id, kind, text, image_hash, source_url FROM blocks
+                     WHERE owner_kind = 'bubble' AND deleted_at IS NULL
+                     ORDER BY owner_id, sort_order, id",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        BlockSig {
+                            kind: row.get(1)?,
+                            text: row.get(2)?,
+                            image_hash: row.get(3)?,
+                            source_url: row.get(4)?,
+                        },
+                    ))
+                })?;
+                for row in rows {
+                    let (id, sig) = row?;
+                    existing.entry(id).or_default().push(sig);
+                }
+            }
+            if existing.values().any(|sig| *sig == wanted) {
+                return Ok(None);
+            }
             self.conn.execute(
-                "INSERT INTO bubbles(text, kind, image_hash, image_source, sort_order)
-                 VALUES (?1, 'image', ?2, ?3,
-                         (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM bubbles))",
-                rusqlite::params![text, hash, source],
+                "INSERT INTO bubbles(sort_order)
+                 VALUES ((SELECT COALESCE(MIN(sort_order), 0) - 1 FROM bubbles))",
+                [],
             )?;
             let id = self.conn.last_insert_rowid();
-            if owns_files {
-                std::fs::create_dir_all(&dir)?;
-                std::fs::write(dir.join(&inner), bytes)?;
-                // 大图预览（失败降级不阻断——详情退回原图；preview 已由调用方在锁外生成）
-                if let Some(preview) = preview {
-                    if let Err(err) = write_atomic(&dir.join("preview.png"), preview) {
-                        crate::diag::warn_diag(&format!("图片预览写入失败（降级用原图）：{err}"));
-                    }
-                }
+            for (order, spec) in specs.iter().enumerate() {
+                self.conn.execute(
+                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text,
+                         image_hash, image_file, image_origin, source_url)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![
+                        BlockOwner::Bubble.as_str(),
+                        id,
+                        order as i64,
+                        match spec.kind {
+                            BlockKind::Text => "text",
+                            BlockKind::Image => "image",
+                        },
+                        spec.text,
+                        spec.image_hash,
+                        spec.image_file,
+                        spec.image_origin,
+                        spec.source_url
+                    ],
+                )?;
             }
-            self.conn.execute(
-                "UPDATE bubbles SET image_file = ?1 WHERE id = ?2",
-                rusqlite::params![rel, id],
-            )?;
-            Ok(BubbleAddOutcome::Added(BubbleItem {
-                id,
-                text: text.to_string(),
-                kind: crate::bubble::BubbleKind::Image,
-            }))
+            Ok(Some(id))
         })();
         match result {
-            Ok(outcome) => match self.commit_transaction("图片气泡入库") {
-                Ok(()) => Ok(outcome),
-                Err(err) => {
-                    if owns_files {
-                        Self::cleanup_failed_image_folder(&dir);
-                    }
-                    Err(err)
+            Ok(Some(id)) => {
+                self.commit_transaction("气泡入库")?;
+                Ok(BubbleAddOutcome::Added(self.get_bubble(id)?))
+            }
+            Ok(None) => {
+                if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
+                    crate::diag::warn_diag(&format!("气泡去重回滚失败：{rollback}"));
                 }
-            },
+                Ok(BubbleAddOutcome::Duplicate)
+            }
             Err(err) => {
                 if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
-                    crate::diag::warn_diag(&format!("图片入库事务回滚失败：{rollback}"));
-                }
-                if owns_files {
-                    Self::cleanup_failed_image_folder(&dir);
+                    crate::diag::warn_diag(&format!("气泡入库事务回滚失败：{rollback}"));
                 }
                 Err(err)
             }
         }
-    }
-
-    /// FIX014.15：失败补偿包一层，保留“只删本次文件夹”的语义并统一日志出口。
-    fn cleanup_failed_image_folder(dir: &Path) {
-        cleanup_image_folder(dir);
-    }
-
-    /// 读图片气泡的落盘相对文件名 + 来源（详情/复制回取数源，PL025）：不存在 NotFound
-    /// 严格报错；文本气泡或无文件名返回 None（正常态非错误——调用面只对 kind=Image 调用）
-    pub fn get_bubble_image_file(&self, id: i64) -> Result<Option<(String, String)>, StorageError> {
-        self.get_bubble(id)?;
-        let (file, source): (Option<String>, String) = self.conn.query_row(
-            "SELECT image_file, image_source FROM bubbles WHERE id = ?1",
-            rusqlite::params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        Ok(file.map(|f| (f, source)))
-    }
-
-    /// 气泡列表：按 sort_order 升序（拖拽序；新捕获排头插入 = 展示序与实验场
-    /// unshift 语义一致，历史 id 倒序语义由迁移回填保持）
-    pub fn list_bubbles(&self) -> Result<Vec<BubbleItem>, StorageError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, text, kind FROM bubbles ORDER BY sort_order ASC, id ASC")?;
-        let rows = stmt.query_map([], Self::row_to_bubble)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// 清单重排（拖拽落点提交）：ids = 未完成条目的目标顺序（全量集）。
@@ -2837,77 +3287,394 @@ impl Storage {
         }
     }
 
-    /// 读取单条气泡（复制回剪贴板的取数源）；不存在返回 NotFound
-    pub fn get_bubble(&self, id: i64) -> Result<BubbleItem, StorageError> {
-        self.conn
-            .query_row(
-                "SELECT id, text, kind FROM bubbles WHERE id = ?1",
-                rusqlite::params![id],
-                Self::row_to_bubble,
-            )
-            .map_err(|err| match err {
-                rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound(id),
-                other => StorageError::Sqlite(other),
-            })
+    /// 删除单条气泡（PL028 同事务删壳 + 块）；返回其图片**所属文件夹**（去重，
+    /// 供调用方锁外复核释放）；壳不存在返回 NotFound。
+    pub fn remove_bubble(&self, id: i64) -> Result<Vec<String>, StorageError> {
+        let owner = BlockOwner::Bubble;
+        self.conn.execute_batch("BEGIN")?;
+        let result = (|| -> Result<Vec<String>, StorageError> {
+            let paths = self.block_image_paths(owner, id)?;
+            let folders = collect_folders(&paths);
+            let changed = self
+                .conn
+                .execute("DELETE FROM bubbles WHERE id = ?1", rusqlite::params![id])?;
+            if changed == 0 {
+                return Err(StorageError::NotFound(id));
+            }
+            self.conn.execute(
+                "DELETE FROM blocks WHERE owner_kind = ?1 AND owner_id = ?2",
+                rusqlite::params![owner.as_str(), id],
+            )?;
+            Ok(folders)
+        })();
+        match result {
+            Ok(folders) => {
+                self.commit_transaction("删除气泡")?;
+                Ok(folders)
+            }
+            Err(err) => {
+                if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
+                    crate::diag::warn_diag(&format!("删除气泡事务回滚失败：{rollback}"));
+                }
+                Err(err)
+            }
+        }
     }
 
-    /// 删除单条气泡；返回其**所属文件夹**相对路径（供调用方递归删，best-effort）；零行返回 NotFound
-    pub fn remove_bubble(&self, id: i64) -> Result<Option<String>, StorageError> {
-        let rel: Option<Option<String>> = self
-            .conn
-            .query_row(
-                "SELECT image_file FROM bubbles WHERE id = ?1",
-                rusqlite::params![id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(rel) = rel else {
-            return Err(StorageError::NotFound(id));
-        };
-        self.conn
-            .execute("DELETE FROM bubbles WHERE id = ?1", rusqlite::params![id])?;
-        Ok(rel.map(|r| folder_of(&r)))
-    }
-
-    /// 一键清空气泡：返回（清除条数, 所属**文件夹**相对路径列表——供调用方递归删 best-effort）
+    /// 一键清空气泡：同事务删全部壳 + 块；返回（清除条数, 图片文件夹列表）。
     pub fn clear_bubbles(&self) -> Result<(usize, Vec<String>), StorageError> {
-        let rels: Vec<String> = self
-            .conn
-            .prepare("SELECT image_file FROM bubbles WHERE image_file IS NOT NULL")?
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let removed = self.conn.execute("DELETE FROM bubbles", [])?;
-        let folders = rels.iter().map(|r| folder_of(r)).collect();
-        Ok((removed, folders))
-    }
-
-    /// 白板内容（单行表；无行返回空串——首启正常态，非错误）
-    pub fn load_whiteboard(&self) -> Result<String, StorageError> {
-        let content: Option<String> = self
-            .conn
-            .query_row("SELECT content FROM whiteboard WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(content.unwrap_or_default())
-    }
-
-    /// 保存白板内容（单行表 UPSERT，幂等覆盖）
-    pub fn save_whiteboard(&self, content: &str) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO whiteboard(id, content) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET content = excluded.content",
-            [content],
-        )?;
-        Ok(())
+        let owner = BlockOwner::Bubble;
+        self.conn.execute_batch("BEGIN")?;
+        let result = (|| -> Result<(usize, Vec<String>), StorageError> {
+            let paths: Vec<String> = self
+                .conn
+                .prepare(
+                    "SELECT image_file FROM blocks
+                     WHERE owner_kind = ?1 AND image_file IS NOT NULL",
+                )?
+                .query_map([owner.as_str()], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            self.conn.execute(
+                "DELETE FROM blocks WHERE owner_kind = ?1",
+                rusqlite::params![owner.as_str()],
+            )?;
+            let removed = self.conn.execute("DELETE FROM bubbles", [])?;
+            Ok((removed, collect_folders(&paths)))
+        })();
+        match result {
+            Ok(value) => {
+                self.commit_transaction("清空气泡")?;
+                Ok(value)
+            }
+            Err(err) => {
+                if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
+                    crate::diag::warn_diag(&format!("清空气泡事务回滚失败：{rollback}"));
+                }
+                Err(err)
+            }
+        }
     }
 }
+
+/// 新块规格（气泡捕获 / 白板初始写入用；文件已由调用方锁外准备）
+#[derive(Debug, Clone)]
+pub struct NewBlockSpec {
+    /// 块类型
+    pub kind: BlockKind,
+    /// 文本内容（图块恒空串）
+    pub text: String,
+    /// 图片内容哈希（图块）
+    pub image_hash: Option<String>,
+    /// 图片落盘相对路径（图块）
+    pub image_file: Option<String>,
+    /// 图片来源（screenshot / file / paste）
+    pub image_origin: Option<&'static str>,
+    /// 远端图占位 URL（pending 文本块）
+    pub source_url: Option<String>,
+}
+
+impl NewBlockSpec {
+    /// 文本块规格
+    pub fn text(text: &str) -> Self {
+        Self {
+            kind: BlockKind::Text,
+            text: text.to_string(),
+            image_hash: None,
+            image_file: None,
+            image_origin: None,
+            source_url: None,
+        }
+    }
+}
+
+/// 块签名（气泡整条去重；pending 占位把 source_url 纳入签名）
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlockSig {
+    kind: String,
+    text: String,
+    image_hash: Option<String>,
+    source_url: Option<String>,
+}
+
+/// old `note_blocks` 行（迁移用；id 换新，不沿用旧表主键）
+type NoteBlockMigrationRow = (
+    i64,
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
+
+/// old `bubbles` 内容行（迁移用；image 为旧 BLOB 列，缺失时读 NULL）
+type BubbleMigrationRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<u8>>,
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     // FIX011.5：测试域时钟原子量统一 mod 级导入（取代各测试 fn 内散装 use）
     use std::sync::atomic::{AtomicI64, Ordering};
+
+    // PL028 旧测试兼容层（仅 cfg(test)）：存储生产 API 已统一为 owner 参数；这里把
+    // PL027 的 note 专用调用名映射到新 API，保留既有回归断言（不暴露生产面）。
+    type NoteBlock = Block;
+    type NoteBlockKind = BlockKind;
+
+    #[allow(dead_code, clippy::too_many_arguments)]
+    impl Storage {
+        fn note_blocks(&self, todo_id: i64) -> Result<Vec<Block>, StorageError> {
+            self.blocks(BlockOwner::Note, todo_id)
+        }
+
+        fn set_note_blocks(
+            &self,
+            images_dir: &Path,
+            todo_id: i64,
+            blocks: &[Block],
+        ) -> Result<Vec<Block>, StorageError> {
+            self.set_blocks(BlockOwner::Note, images_dir, todo_id, blocks)
+        }
+
+        fn set_note_blocks_collecting(
+            &self,
+            todo_id: i64,
+            blocks: &[Block],
+        ) -> Result<(Vec<Block>, Vec<String>), StorageError> {
+            self.set_blocks_collecting(BlockOwner::Note, todo_id, blocks)
+        }
+
+        fn add_note_image_block(
+            &self,
+            images_dir: &Path,
+            todo_id: i64,
+            block_id: i64,
+            before: &str,
+            after: &str,
+            bytes: &[u8],
+            orig_name: Option<&str>,
+            stamp: &str,
+        ) -> Result<Vec<Block>, StorageError> {
+            self.add_block_image(
+                BlockOwner::Note,
+                images_dir,
+                todo_id,
+                block_id,
+                before,
+                after,
+                bytes,
+                orig_name,
+                stamp,
+            )
+        }
+
+        fn insert_note_parts(
+            &self,
+            images_dir: &Path,
+            todo_id: i64,
+            block_id: i64,
+            before: &str,
+            after: &str,
+            parts: &[NotePastePart],
+            stamp: &str,
+        ) -> Result<(Vec<Block>, Vec<i64>), StorageError> {
+            self.insert_block_parts(
+                BlockOwner::Note,
+                images_dir,
+                todo_id,
+                block_id,
+                before,
+                after,
+                parts,
+                stamp,
+            )
+        }
+
+        fn reorder_note_blocks(&self, todo_id: i64, ids: &[i64]) -> Result<(), StorageError> {
+            self.reorder_blocks(BlockOwner::Note, todo_id, ids)
+        }
+
+        fn remove_and_collect_note_folders(
+            &self,
+            todo_id: i64,
+        ) -> Result<Vec<String>, StorageError> {
+            self.remove_todo_and_collect_image_folders(todo_id)
+        }
+
+        fn purge_deleted_note_blocks(
+            &self,
+            images_dir: &Path,
+            todo_id: Option<i64>,
+        ) -> Result<usize, StorageError> {
+            self.purge_deleted_blocks(Some(BlockOwner::Note), todo_id, images_dir)
+        }
+
+        fn purge_deleted_note_blocks_collecting(
+            &self,
+            todo_id: Option<i64>,
+        ) -> Result<(usize, Vec<String>), StorageError> {
+            self.purge_deleted_blocks_collecting(Some(BlockOwner::Note), todo_id)
+        }
+
+        fn release_note_folders_if_unreferenced(
+            &self,
+            images_dir: &Path,
+            folders: &[String],
+        ) -> Result<(), StorageError> {
+            self.release_image_folders_if_unreferenced(BlockOwner::Note, images_dir, folders)
+        }
+
+        fn release_note_folder_if_unreferenced(
+            &self,
+            images_dir: &Path,
+            folder: &str,
+        ) -> Result<(), StorageError> {
+            self.release_image_folder_if_unreferenced(BlockOwner::Note, images_dir, folder)
+        }
+
+        fn referenced_note_image_folders(&self) -> Result<HashSet<String>, StorageError> {
+            self.referenced_image_folders(BlockOwner::Note)
+        }
+
+        fn sweep_orphan_note_images(&self, images_dir: &Path) -> Result<usize, StorageError> {
+            self.sweep_orphan_images(BlockOwner::Note, images_dir)
+        }
+
+        fn referenced_bubble_image_folders(&self) -> Result<HashSet<String>, StorageError> {
+            self.referenced_image_folders(BlockOwner::Bubble)
+        }
+
+        fn sweep_orphan_bubble_images(&self, images_dir: &Path) -> Result<usize, StorageError> {
+            self.sweep_orphan_images(BlockOwner::Bubble, images_dir)
+        }
+
+        fn bubble_image_hash_exists(&self, hash: &str) -> Result<bool, StorageError> {
+            Ok(self.image_rel_by_hash(BlockOwner::Bubble, hash)?.is_some())
+        }
+
+        fn get_bubble_image_file(&self, id: i64) -> Result<Option<(String, String)>, StorageError> {
+            self.get_bubble(id)?;
+            Ok(self
+                .bubble_image_blocks(id)?
+                .first()
+                .map(|(_, rel, origin)| {
+                    (
+                        rel.clone(),
+                        origin.clone().unwrap_or_else(|| "screenshot".to_string()),
+                    )
+                }))
+        }
+
+        fn note_image_rel_by_hash(&self, hash: &str) -> Result<Option<String>, StorageError> {
+            self.image_rel_by_hash(BlockOwner::Note, hash)
+        }
+
+        fn write_note_image_prepared(
+            &self,
+            images_dir: &Path,
+            bytes: &[u8],
+            orig_name: Option<&str>,
+            stamp: &str,
+            preview: Option<&[u8]>,
+        ) -> Result<(String, String), StorageError> {
+            self.write_block_image_prepared(
+                BlockOwner::Note,
+                images_dir,
+                bytes,
+                orig_name,
+                stamp,
+                preview,
+            )
+        }
+
+        fn pending_note_image_target(
+            &self,
+            todo_id: i64,
+            block_id: i64,
+        ) -> Result<bool, StorageError> {
+            self.pending_image_target(BlockOwner::Note, todo_id, block_id)
+        }
+
+        fn pending_note_image_matches(
+            &self,
+            todo_id: i64,
+            block_id: i64,
+            expected_url: &str,
+        ) -> Result<bool, StorageError> {
+            self.pending_image_matches(BlockOwner::Note, todo_id, block_id, expected_url)
+        }
+
+        fn complete_pending_note_image(
+            &self,
+            images_dir: &Path,
+            todo_id: i64,
+            block_id: i64,
+            expected_url: &str,
+            bytes: &[u8],
+            orig_name: Option<&str>,
+            preview: Option<&[u8]>,
+            stamp: &str,
+            prepared: Option<&PreparedImageFile>,
+            existing_rel: Option<&str>,
+        ) -> Result<Option<Block>, StorageError> {
+            self.complete_pending_image(
+                BlockOwner::Note,
+                images_dir,
+                todo_id,
+                block_id,
+                expected_url,
+                bytes,
+                orig_name,
+                preview,
+                stamp,
+                prepared,
+                existing_rel,
+            )
+        }
+
+        fn fail_pending_note_image(
+            &self,
+            todo_id: i64,
+            block_id: i64,
+            url: &str,
+        ) -> Result<bool, StorageError> {
+            self.fail_pending_image(BlockOwner::Note, todo_id, block_id, url)
+        }
+
+        fn degrade_pending_note_images(&self) -> Result<usize, StorageError> {
+            self.degrade_pending_images()
+        }
+
+        fn release_note_image(&self, images_dir: &Path, rel: &str) -> Result<(), StorageError> {
+            let Some(folder) = safe_note_folder(rel) else {
+                return Err(StorageError::InvalidImagePath(rel.to_string()));
+            };
+            let count: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM blocks WHERE image_file = ?1",
+                [rel],
+                |row| row.get(0),
+            )?;
+            if count > 0 {
+                return Ok(());
+            }
+            let dir = images_dir.join(folder);
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                crate::diag::warn_diag(&format!(
+                    "详情图文件夹删除失败（best-effort 不阻断）：{err}"
+                ));
+            }
+            Ok(())
+        }
+    }
 
     fn storage() -> Storage {
         Storage::open_in_memory().expect("内存库必须可开")
@@ -2920,26 +3687,21 @@ mod tests {
     }
 
     #[test]
-    fn note_blocks_indexes_are_created_idempotently() {
-        // FIX014.13：迁移补两条索引；重复 init 不报错。
+    fn block_indexes_are_created_idempotently() {
+        // PL028：blocks 复合 owner/order 索引 + image_file 索引；重复 init 不报错。
         let st = storage();
         st.init().expect("重复建表必须幂等");
         let indexes: Vec<String> = st
             .conn
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'note_blocks'",
-            )
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'blocks'")
             .expect("查询索引必须成功")
             .query_map([], |row| row.get(0))
             .expect("读取索引必须成功")
             .collect::<Result<Vec<_>, _>>()
             .expect("收集索引必须成功");
-        assert!(indexes
-            .iter()
-            .any(|name| name == "idx_note_blocks_todo_order"));
-        assert!(indexes
-            .iter()
-            .any(|name| name == "idx_note_blocks_image_file"));
+        assert!(indexes.iter().any(|name| name == "idx_blocks_owner_order"));
+        assert!(indexes.iter().any(|name| name == "idx_blocks_image_file"));
+        assert!(indexes.iter().any(|name| name == "idx_blocks_image_hash"));
     }
 
     #[test]
@@ -2969,8 +3731,15 @@ mod tests {
         write_atomic(&p, &valid).expect("原子写预览");
         assert!(preview_is_usable(&p));
 
-        let prepared = prepare_note_image_file(&dir, &valid, None, "261024000000", Some(&valid))
-            .expect("准备图片");
+        let prepared = prepare_owner_image_file(
+            BlockOwner::Note,
+            &dir,
+            &valid,
+            None,
+            "261024000000",
+            Some(&valid),
+        )
+        .expect("准备图片");
         let preview = dir.join(&prepared.folder).join("preview.png");
         std::fs::remove_file(&preview).expect("删预览模拟缺失");
         ensure_existing_note_image(&dir, &prepared.rel, &valid, Some(&valid));
@@ -3097,7 +3866,7 @@ mod tests {
         st.conn
             .execute_batch(&format!(
                 "CREATE TRIGGER fail_sort_update
-                 BEFORE UPDATE OF sort_order ON note_blocks
+                 BEFORE UPDATE OF sort_order ON blocks
                  WHEN OLD.id = {first_id}
                  BEGIN
                      SELECT RAISE(ABORT, 'injected reorder failure');
@@ -3243,15 +4012,7 @@ mod tests {
         let st = storage();
         let dir = temp_images_dir();
         let added = st
-            .add_image_bubble_prepared(
-                &dir,
-                "🖼️ 图片",
-                b"fake-bubble-image",
-                None,
-                "261024000000",
-                None,
-                None,
-            )
+            .add_image_bubble_prepared(&dir, b"fake-bubble-image", None, "261024000000", None, None)
             .expect("气泡入库必须成功")
             .added_item();
         let (rel, _) = st
@@ -3341,15 +4102,16 @@ mod tests {
 
     #[test]
     fn image_bubble_failure_cleans_created_folder() {
-        // FIX014.15：UPDATE image_file 失败时 DB 回滚，刚创建的 bubble_* 夹也要补偿删除。
+        // FIX014.15 / PL028：块写入失败时 DB 回滚，刚创建的 bubble_* 夹也要补偿删除。
         let st = storage();
         let dir = temp_images_dir();
         st.conn
             .execute_batch(
-                "CREATE TRIGGER fail_bubble_image_update
-                 BEFORE UPDATE OF image_file ON bubbles
+                "CREATE TRIGGER fail_bubble_image_insert
+                 BEFORE INSERT ON blocks
+                 WHEN NEW.owner_kind = 'bubble' AND NEW.kind = 'image'
                  BEGIN
-                     SELECT RAISE(ABORT, 'injected bubble update failure');
+                     SELECT RAISE(ABORT, 'injected bubble block failure');
                  END;",
             )
             .expect("造触发器必须成功");
@@ -3410,41 +4172,130 @@ mod tests {
     }
 
     #[test]
-    fn migrate_blobs_to_files_and_drop_column_idempotent() {
-        // 老库（含 image 列）存量 BLOB → 写盘 + 回填 + 清空；二次跑零变化；drop 幂等
-        let st = storage();
-        st.conn
-            .execute("ALTER TABLE bubbles ADD COLUMN image BLOB", [])
-            .expect("模拟老库加列必须成功");
-        st.conn
-            .execute(
-                "INSERT INTO bubbles(text, kind, image) VALUES ('🖼 截图 1', 'image', ?1)",
-                rusqlite::params![png_bytes()],
+    fn legacy_schema_migrates_to_blocks_with_backup_and_drops_old() {
+        // PL028 迁移全链（真实文件库）：todos.note / note_blocks / bubbles 文本+图 BLOB /
+        // whiteboard 一次性迁到 blocks；迁移前备份；旧表/旧列全 DROP；重开幂等。
+        let root = std::env::temp_dir().join(format!(
+            "capsule-todo-blob-mig-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let db = root.join("data").join("todo.db");
+        let images = root.join("data").join("images");
+        std::fs::create_dir_all(db.parent().expect("含父目录")).expect("建目录");
+        std::fs::create_dir_all(&images).expect("建图片目录");
+        {
+            let conn = Connection::open(&db).expect("开旧库");
+            conn.execute_batch(
+                "CREATE TABLE todos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    text TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE bubbles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    text TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'text',
+                    image BLOB
+                );
+                CREATE TABLE note_blocks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    todo_id INTEGER NOT NULL,
+                    sort_order INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'text',
+                    text TEXT NOT NULL DEFAULT '',
+                    image_hash TEXT,
+                    image_file TEXT
+                );
+                CREATE TABLE whiteboard (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    content TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO todos(text, note) VALUES ('纯笔记', '第一行
+第二行');
+                INSERT INTO todos(text) VALUES ('有块');
+                INSERT INTO note_blocks(todo_id, sort_order, kind, text) VALUES (2, 0, 'text', '块正文');
+                INSERT INTO bubbles(text) VALUES ('旧文本气泡');
+                INSERT INTO bubbles(text, kind, image) VALUES ('🖼 截图 1', 'image', x'89504E470D0A1A0A010203');",
             )
-            .expect("插存量 blob 必须成功");
-        let dir = temp_images_dir();
-        st.migrate_blobs_to_files(&dir, "261010120000")
-            .expect("迁移必须成功");
-        let (file, blob): (Option<String>, Option<Vec<u8>>) = st
-            .conn
-            .query_row(
-                "SELECT image_file, image FROM bubbles WHERE id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+            .expect("旧 schema 建库");
+            conn.execute(
+                "INSERT INTO whiteboard(id, content) VALUES (1, ?1)",
+                ["板一\n板二"],
             )
-            .expect("读回必须成功");
-        let rel = file.expect("image_file 应回填");
-        assert_eq!(rel, "bubble_261010120000_1/snap_261010120000_1.png");
-        assert!(blob.is_none(), "BLOB 应清空");
-        assert!(dir.join(&rel).is_file(), "文件应落盘");
-        st.migrate_blobs_to_files(&dir, "261010120000")
-            .expect("二次迁移幂等");
-        st.drop_image_column().expect("drop 必须成功");
-        assert!(!st
-            .column_set("bubbles")
-            .expect("探列必须成功")
-            .contains("image"));
-        st.drop_image_column().expect("drop 幂等");
+            .expect("插白板");
+        }
+
+        let st = Storage::open_with_now_and_images(&db, Arc::new(system_now), Some(&images))
+            .expect("迁移式打开必须成功");
+        // 旧表 / 旧列全部退役
+        assert!(!st.table_exists("note_blocks").expect("探表"));
+        assert!(!st.table_exists("whiteboard").expect("探表"));
+        assert!(!st.column_set("bubbles").expect("探列").contains("text"));
+        assert!(!st.column_set("bubbles").expect("探列").contains("image"));
+        assert!(!st.column_set("todos").expect("探列").contains("note"));
+
+        // note：todos.note 拆块 + note_blocks 原样迁入
+        let todos = st.list().expect("读清单");
+        let note_only = todos.iter().find(|t| t.text == "纯笔记").expect("条目在");
+        let note_blocks = st.blocks(BlockOwner::Note, note_only.id).expect("读块");
+        assert_eq!(note_blocks.len(), 2, "todos.note 按行拆两块");
+        assert_eq!(note_blocks[0].text, "第一行");
+        let with_blocks = todos.iter().find(|t| t.text == "有块").expect("条目在");
+        let migrated = st.blocks(BlockOwner::Note, with_blocks.id).expect("读块");
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].text, "块正文");
+
+        // bubble：文本按行一块；图 BLOB 落盘 + origin=screenshot
+        let bubbles = st.list_bubbles().expect("读气泡");
+        assert_eq!(bubbles.len(), 2);
+        let text_bubble = bubbles
+            .iter()
+            .find(|b| b.kind == BubbleKind::Text)
+            .expect("文本气泡");
+        assert_eq!(st.bubble_blocks(text_bubble.id).expect("读块").len(), 1);
+        let image_bubble = bubbles
+            .iter()
+            .find(|b| b.kind == BubbleKind::Image)
+            .expect("图气泡");
+        assert!(image_bubble.has_image);
+        assert!(image_bubble.text.starts_with("🖼️ 截图"));
+        let images_blocks = st.bubble_image_blocks(image_bubble.id).expect("读图块");
+        assert_eq!(images_blocks.len(), 1);
+        assert_eq!(images_blocks[0].2.as_deref(), Some("screenshot"));
+        assert!(images.join(&images_blocks[0].1).is_file(), "BLOB 必须落盘");
+
+        // board：whiteboard 内容按行迁入
+        let board = st.blocks(BlockOwner::Board, BOARD_OWNER_ID).expect("读板");
+        assert_eq!(
+            board.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            vec!["板一", "板二"]
+        );
+
+        // 迁移前备份存在
+        let backups = std::fs::read_dir(db.parent().expect("含父目录"))
+            .expect("读目录")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("todo.db.bak-"))
+            .count();
+        assert_eq!(backups, 1, "迁移前必须备份一份 todo.db");
+        drop(st);
+
+        // 重开幂等（旧表已 drop，不再备份、不再迁）
+        let st2 = Storage::open_with_now_and_images(&db, Arc::new(system_now), Some(&images))
+            .expect("重开必须成功");
+        assert_eq!(
+            st2.blocks(BlockOwner::Board, BOARD_OWNER_ID)
+                .expect("读板")
+                .len(),
+            2
+        );
+        drop(st2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3475,22 +4326,50 @@ mod tests {
     }
 
     #[test]
-    fn whiteboard_default_empty_and_roundtrip() {
+    fn board_blocks_default_empty_and_roundtrip() {
+        // PL028：白板 = blocks(owner='board', owner_id=1)；空态 = 无块，保存后往返。
         let st = storage();
-        // 首启无行 = 空串（正常态，非错误）
-        assert_eq!(st.load_whiteboard().expect("读取必须成功"), "");
-        st.save_whiteboard("草稿一").expect("保存必须成功");
-        assert_eq!(st.load_whiteboard().expect("读取必须成功"), "草稿一");
+        let dir = temp_images_dir();
+        assert!(st
+            .blocks(BlockOwner::Board, BOARD_OWNER_ID)
+            .expect("读板必须成功")
+            .is_empty());
+        let saved = st
+            .set_blocks(
+                BlockOwner::Board,
+                &dir,
+                BOARD_OWNER_ID,
+                &[nb_text(0, "草稿一")],
+            )
+            .expect("存板必须成功");
+        assert_eq!(saved.len(), 1);
+        let read = st
+            .blocks(BlockOwner::Board, BOARD_OWNER_ID)
+            .expect("读板必须成功");
+        assert_eq!(read[0].text, "草稿一");
+        // 覆盖保存（幂等：不累积多行）
+        st.set_blocks(
+            BlockOwner::Board,
+            &dir,
+            BOARD_OWNER_ID,
+            &[nb_text(saved[0].id, "草稿二")],
+        )
+        .expect("覆盖必须成功");
+        let read = st
+            .blocks(BlockOwner::Board, BOARD_OWNER_ID)
+            .expect("读板必须成功");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].text, "草稿二");
     }
 
     #[test]
-    fn whiteboard_upsert_idempotent() {
+    fn board_owner_id_must_be_one() {
         let st = storage();
-        st.save_whiteboard("一").expect("保存必须成功");
-        st.save_whiteboard("二").expect("保存必须成功");
-        st.save_whiteboard("三").expect("保存必须成功");
-        // 单行表 UPSERT：多次保存只覆盖一行，不累积
-        assert_eq!(st.load_whiteboard().expect("读取必须成功"), "三");
+        let dir = temp_images_dir();
+        assert!(matches!(
+            st.set_blocks(BlockOwner::Board, &dir, 2, &[nb_text(0, "x")]),
+            Err(StorageError::NotFound(2))
+        ));
     }
 
     // ===== PL010.1 迁移与时间源（TDD） =====
@@ -3611,30 +4490,39 @@ mod tests {
 
     #[test]
     fn migration_rolls_back_all_rows_when_insert_fails() {
-        // FIX014.4：第二行注入失败 → 整段迁移回滚；旧 note 列仍在，重试可完整迁移
+        // FIX014.4 / PL028：第二行注入失败 → 整段迁移回滚；旧 note 列仍在，重试可完整迁移
         let st = pl010_storage_with_notes();
         st.conn
             .execute_batch(
-                "CREATE TABLE note_blocks (
+                "CREATE TABLE blocks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    todo_id INTEGER NOT NULL,
+                    owner_kind TEXT NOT NULL,
+                    owner_id INTEGER NOT NULL,
                     sort_order INTEGER NOT NULL,
                     kind TEXT NOT NULL DEFAULT 'text',
-                    text TEXT NOT NULL DEFAULT ''
+                    text TEXT NOT NULL DEFAULT '',
+                    image_hash TEXT,
+                    image_file TEXT,
+                    image_origin TEXT,
+                    source_url TEXT,
+                    deleted_at INTEGER
                  );
                  CREATE TRIGGER fail_second_note_block
-                 BEFORE INSERT ON note_blocks
-                 WHEN NEW.todo_id = 2
+                 BEFORE INSERT ON blocks
+                 WHEN NEW.owner_kind = 'note' AND NEW.owner_id = 2
                  BEGIN
                      SELECT RAISE(ABORT, 'injected failure');
                  END;",
             )
-            .expect("造块表与故障触发器必须成功");
-        st.migrate_note_to_blocks()
-            .expect_err("第二行注入失败必须返回错误");
+            .expect("造故障触发器必须成功");
+        st.init().expect_err("第二行注入失败必须返回错误");
         let count: i64 = st
             .conn
-            .query_row("SELECT COUNT(*) FROM note_blocks", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM blocks WHERE owner_kind = 'note'",
+                [],
+                |row| row.get(0),
+            )
             .expect("计数必须成功");
         assert_eq!(count, 0, "失败后不得留下半迁移块");
         assert!(
@@ -3646,13 +4534,17 @@ mod tests {
         st.conn
             .execute_batch("DROP TRIGGER fail_second_note_block;")
             .expect("移除故障触发器必须成功");
-        st.migrate_note_to_blocks()
-            .expect("故障解除后必须可完整重试");
+        st.init().expect("故障解除后必须可完整重试");
         let count: i64 = st
             .conn
-            .query_row("SELECT COUNT(*) FROM note_blocks", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM blocks WHERE owner_kind = 'note'",
+                [],
+                |row| row.get(0),
+            )
             .expect("计数必须成功");
         assert_eq!(count, 5, "四行笔记按行拆块：1 + 2 + 1 + 1");
+        assert!(!st.column_set("todos").expect("探列").contains("note"));
     }
 
     #[test]
@@ -4214,7 +5106,7 @@ mod tests {
             .expect("写块必须成功");
         st.conn
             .execute(
-                "UPDATE note_blocks SET kind = 'image', text = '', image_file = NULL
+                "UPDATE blocks SET kind = 'image', text = '', image_file = NULL
                  WHERE id = ?1",
                 [saved[0].id],
             )
@@ -4619,9 +5511,9 @@ mod tests {
         for (i, folder) in ["note_a", "note_b", "note_c"].iter().enumerate() {
             st.conn
                 .execute(
-                    "INSERT INTO note_blocks(todo_id, sort_order, kind, text,
+                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text,
                          image_file, deleted_at)
-                     VALUES (?1, ?2, 'image', '', ?3, 1)",
+                     VALUES ('note', ?1, ?2, 'image', '', ?3, 1)",
                     rusqlite::params![item.id, i as i64, format!("{folder}/1.png")],
                 )
                 .expect("插入软删除图块必须成功");
@@ -4692,8 +5584,8 @@ mod tests {
             let st = shared.lock().expect("锁必须可用");
             st.conn
                 .execute(
-                    "INSERT INTO note_blocks(todo_id, sort_order, kind, text, image_file)
-                     VALUES (?1, 0, 'image', '', ?2)",
+                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text, image_file)
+                     VALUES ('note', ?1, 0, 'image', '', ?2)",
                     rusqlite::params![b, rel],
                 )
                 .expect("新增引用必须成功");
@@ -4720,7 +5612,7 @@ mod tests {
         assert_eq!(part_ids.len(), 1, "part_ids 与 parts 同序");
         let placeholder = blocks
             .iter()
-            .find(|b| b.text == PENDING_NOTE_IMAGE_TEXT)
+            .find(|b| b.text == PENDING_IMAGE_TEXT)
             .expect("必须有下载中占位");
         assert_eq!(placeholder.kind, NoteBlockKind::Text);
         assert!(
@@ -4751,7 +5643,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [part_ids[0]],
                 |row| row.get(0),
             )
@@ -4776,7 +5668,7 @@ mod tests {
         // 删除其它文本块（上段 + 尾空块），模拟用户把占位留成唯一文本块。
         st.conn
             .execute(
-                "DELETE FROM note_blocks WHERE todo_id = ?1 AND id <> ?2",
+                "DELETE FROM blocks WHERE owner_kind = 'note' AND owner_id = ?1 AND id <> ?2",
                 rusqlite::params![item.id, part_ids[0]],
             )
             .expect("删除其它文本块必须成功");
@@ -4851,7 +5743,7 @@ mod tests {
         for block in &mut stale {
             if block.id == part_ids[0] {
                 block.kind = NoteBlockKind::Text;
-                block.text = PENDING_NOTE_IMAGE_TEXT.to_string();
+                block.text = PENDING_IMAGE_TEXT.to_string();
             }
         }
         let saved = st
@@ -4923,7 +5815,7 @@ mod tests {
         let mut stale = blocks;
         for block in &mut stale {
             if block.id == part_ids[0] {
-                block.text = PENDING_NOTE_IMAGE_TEXT.to_string();
+                block.text = PENDING_IMAGE_TEXT.to_string();
             }
         }
         let saved = st
@@ -4998,7 +5890,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [part_ids[0]],
                 |row| row.get(0),
             )
@@ -5038,18 +5930,18 @@ mod tests {
     }
 
     #[test]
-    fn note_blocks_image_hash_index_exists() {
+    fn blocks_image_hash_index_exists() {
         let st = storage();
         let count: i64 = st
             .conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type = 'index' AND name = 'idx_note_blocks_image_hash'",
+                 WHERE type = 'index' AND name = 'idx_blocks_image_hash'",
                 [],
                 |row| row.get(0),
             )
             .expect("查索引必须成功");
-        assert_eq!(count, 1, "note_blocks.image_hash 必须有索引");
+        assert_eq!(count, 1, "blocks.image_hash 必须有索引");
     }
 
     #[test]
@@ -5071,7 +5963,7 @@ mod tests {
             &dir,
             item.id,
             placeholder_id,
-            PENDING_NOTE_IMAGE_TEXT,
+            PENDING_IMAGE_TEXT,
             "",
             &png_bytes(),
             None,
@@ -5082,7 +5974,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [placeholder_id],
                 |row| row.get(0),
             )
@@ -5114,7 +6006,7 @@ mod tests {
             item.id,
             placeholder_id,
             "",
-            PENDING_NOTE_IMAGE_TEXT,
+            PENDING_IMAGE_TEXT,
             &png_bytes(),
             None,
             "261025000021",
@@ -5124,7 +6016,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [placeholder_id],
                 |row| row.get(0),
             )
@@ -5136,7 +6028,7 @@ mod tests {
         let blocks = st.note_blocks(item.id).expect("读块必须成功");
         assert!(blocks.iter().any(|b| b.id == placeholder_id
             && b.kind == NoteBlockKind::Text
-            && b.text == PENDING_NOTE_IMAGE_TEXT));
+            && b.text == PENDING_IMAGE_TEXT));
     }
 
     #[test]
@@ -5170,7 +6062,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [placeholder_id],
                 |row| row.get(0),
             )
@@ -5211,7 +6103,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [placeholder_id],
                 |row| row.get(0),
             )
@@ -5264,7 +6156,7 @@ mod tests {
         let source: Option<String> = st
             .conn
             .query_row(
-                "SELECT source_url FROM note_blocks WHERE id = ?1",
+                "SELECT source_url FROM blocks WHERE id = ?1",
                 [placeholder_id],
                 |row| row.get(0),
             )
@@ -5291,7 +6183,7 @@ mod tests {
             .expect("占位插入必须成功");
         st.conn
             .execute(
-                "UPDATE note_blocks SET source_url = NULL WHERE id = ?1",
+                "UPDATE blocks SET source_url = NULL WHERE id = ?1",
                 [ids[0]],
             )
             .expect("制造无 source 占位");
@@ -5304,7 +6196,7 @@ mod tests {
             .into_iter()
             .find(|block| block.id == ids[0])
             .expect("占位块仍在");
-        assert_eq!(block.text, DEGRADED_NOTE_IMAGE_TEXT);
+        assert_eq!(block.text, DEGRADED_IMAGE_TEXT);
     }
 
     #[test]
@@ -5645,7 +6537,7 @@ mod tests {
         let cutoff = clock.load(Ordering::SeqCst) - crate::todo::ARCHIVE_RETENTION_MS;
 
         let (purged, folders) = st
-            .purge_expired_done_and_collect_note_folders(cutoff)
+            .purge_expired_done_and_collect_image_folders(cutoff)
             .expect("回收必须成功");
         assert_eq!(purged, 1);
         assert_eq!(folders, vec![folder_name.clone()]);
@@ -5670,8 +6562,8 @@ mod tests {
         std::fs::write(orphan.join("1.png"), b"x").expect("写孤儿图");
         st.conn
             .execute(
-                "INSERT INTO note_blocks(todo_id, sort_order, kind, text, image_file)
-                 VALUES (?1, 0, 'image', '', 'note_261024_keep/1.png')",
+                "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text, image_file)
+                 VALUES ('note', ?1, 0, 'image', '', 'note_261024_keep/1.png')",
                 rusqlite::params![item.id],
             )
             .expect("插引用块");
@@ -5941,5 +6833,262 @@ mod tests {
         let blocks = st.note_blocks(id).expect("读块必须成功");
         assert_eq!(blocks.len(), 1, "前导/连续空行被归一化");
         assert_eq!(blocks[0].text, "正文");
+    }
+
+    // ===== PL028 三域块模型（跨域隔离 / 删除 / 清扫 / pending owner） =====
+
+    #[test]
+    fn blocks_are_isolated_across_owners() {
+        let st = storage();
+        let dir = temp_images_dir();
+        let note = st.add("任务").expect("写入必须成功");
+        let bubble = st.add_bubble("气泡").expect("写入必须成功").added_item();
+        st.set_blocks(BlockOwner::Note, &dir, note.id, &[nb_text(0, "note")])
+            .expect("note 写块");
+        st.set_blocks(BlockOwner::Bubble, &dir, bubble.id, &[nb_text(0, "bubble")])
+            .expect("bubble 写块");
+        st.set_blocks(
+            BlockOwner::Board,
+            &dir,
+            BOARD_OWNER_ID,
+            &[nb_text(0, "board")],
+        )
+        .expect("board 写块");
+        assert_eq!(st.blocks(BlockOwner::Note, note.id).expect("note").len(), 1);
+        assert_eq!(
+            st.blocks(BlockOwner::Bubble, bubble.id)
+                .expect("bubble")
+                .len(),
+            1
+        );
+        assert_eq!(
+            st.blocks(BlockOwner::Board, BOARD_OWNER_ID)
+                .expect("board")
+                .len(),
+            1
+        );
+        // 改 note 不影响 bubble / board
+        st.set_blocks(BlockOwner::Note, &dir, note.id, &[nb_text(0, "note2")])
+            .expect("note 改写");
+        assert_eq!(
+            st.blocks(BlockOwner::Bubble, bubble.id).expect("bubble")[0].text,
+            "bubble"
+        );
+        assert_eq!(
+            st.blocks(BlockOwner::Board, BOARD_OWNER_ID).expect("board")[0].text,
+            "board"
+        );
+        // 跨域 id 重排拒绝
+        let bubble_block = st.blocks(BlockOwner::Bubble, bubble.id).expect("读")[0].id;
+        assert!(matches!(
+            st.reorder_blocks(BlockOwner::Note, note.id, &[bubble_block]),
+            Err(StorageError::ReorderMismatch(_))
+        ));
+        // 跨域 id 保存拒绝（不得把别域文本静默复制过来）
+        assert!(matches!(
+            st.set_blocks(
+                BlockOwner::Note,
+                &dir,
+                note.id,
+                &[nb_text(bubble_block, "偷")]
+            ),
+            Err(StorageError::ReorderMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn bubble_remove_and_clear_delete_blocks_and_images() {
+        let st = storage();
+        let dir = temp_images_dir();
+        let first = st
+            .add_image_bubble(&dir, "", &png_bytes(), Some("a.png"), "261028000001")
+            .expect("图片气泡")
+            .added_item();
+        let folder = {
+            let images = st.bubble_image_blocks(first.id).expect("读图块");
+            dir.join(images[0].1.rsplit_once('/').expect("含子目录").0)
+        };
+        assert!(folder.is_dir());
+        let folders = st.remove_bubble(first.id).expect("删除必须成功");
+        assert!(!folders.is_empty());
+        st.release_image_folders_if_unreferenced(BlockOwner::Bubble, &dir, &folders)
+            .expect("释放必须成功");
+        assert!(!folder.is_dir(), "删气泡后图片夹释放");
+        assert!(st.bubble_blocks(first.id).expect("读块").is_empty());
+
+        // 清空：两条图气泡 + 两个文件夹一起删
+        let a = st
+            .add_image_bubble(&dir, "", &png_bytes(), Some("a.png"), "261028000002")
+            .expect("图片气泡")
+            .added_item();
+        let b = st
+            .add_image_bubble(
+                &dir,
+                "",
+                &{
+                    let mut bytes = png_bytes();
+                    bytes.push(1);
+                    bytes
+                },
+                Some("b.png"),
+                "261028000003",
+            )
+            .expect("图片气泡")
+            .added_item();
+        let folders_a = st.bubble_image_blocks(a.id).expect("读")[0].1.clone();
+        let folders_b = st.bubble_image_blocks(b.id).expect("读")[0].1.clone();
+        let (removed, folders) = st.clear_bubbles().expect("清空必须成功");
+        assert_eq!(removed, 2);
+        st.release_image_folders_if_unreferenced(BlockOwner::Bubble, &dir, &folders)
+            .expect("释放必须成功");
+        assert!(!dir
+            .join(folders_a.rsplit_once('/').expect("含子目录").0)
+            .is_dir());
+        assert!(!dir
+            .join(folders_b.rsplit_once('/').expect("含子目录").0)
+            .is_dir());
+        assert!(st
+            .blocks(BlockOwner::Bubble, a.id)
+            .expect("读块")
+            .is_empty());
+    }
+
+    #[test]
+    fn sweep_orphan_blocks_removes_missing_owners() {
+        let st = storage();
+        let dir = temp_images_dir();
+        let note = st.add("在").expect("写入必须成功");
+        let bubble = st.add_bubble("在").expect("写入必须成功").added_item();
+        st.set_blocks(BlockOwner::Note, &dir, note.id, &[nb_text(0, "n")])
+            .expect("note");
+        st.set_blocks(BlockOwner::Bubble, &dir, bubble.id, &[nb_text(0, "b")])
+            .expect("bubble");
+        st.set_blocks(BlockOwner::Board, &dir, BOARD_OWNER_ID, &[nb_text(0, "d")])
+            .expect("board");
+        for (owner, owner_id) in [
+            (BlockOwner::Note, 999i64),
+            (BlockOwner::Bubble, 999),
+            (BlockOwner::Board, 2),
+        ] {
+            st.conn
+                .execute(
+                    "INSERT INTO blocks(owner_kind, owner_id, sort_order, kind, text)
+                     VALUES (?1, ?2, 0, 'text', '孤儿')",
+                    rusqlite::params![owner.as_str(), owner_id],
+                )
+                .expect("插孤儿");
+        }
+        assert_eq!(st.sweep_orphan_blocks().expect("清扫必须成功"), 3);
+        assert_eq!(st.blocks(BlockOwner::Note, 999).expect("读").len(), 0);
+        assert_eq!(st.blocks(BlockOwner::Bubble, 999).expect("读").len(), 0);
+        assert_eq!(st.blocks(BlockOwner::Board, 2).expect("读").len(), 0);
+        assert_eq!(st.blocks(BlockOwner::Note, note.id).expect("在").len(), 1);
+        assert_eq!(
+            st.blocks(BlockOwner::Bubble, bubble.id).expect("在").len(),
+            1
+        );
+        assert_eq!(
+            st.blocks(BlockOwner::Board, BOARD_OWNER_ID)
+                .expect("在")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn bubble_owner_orphan_blocks_and_images_swept_on_startup() {
+        let st = storage();
+        let dir = temp_images_dir();
+        let item = st
+            .add_image_bubble(&dir, "", &png_bytes(), Some("orphan.png"), "261028000010")
+            .expect("图片气泡")
+            .added_item();
+        let rel = st.bubble_image_blocks(item.id).expect("读图块")[0]
+            .1
+            .clone();
+        let folder = dir.join(rel.rsplit_once('/').expect("含子目录").0);
+        assert!(folder.is_dir());
+        // 模拟壳被外部删除（崩溃/旧路径）：块与图片成为 owner 孤儿
+        st.conn
+            .execute("DELETE FROM bubbles WHERE id = ?1", [item.id])
+            .expect("删壳");
+        assert!(st.sweep_orphan_blocks().expect("清扫块") >= 1);
+        st.sweep_orphan_images(BlockOwner::Bubble, &dir)
+            .expect("清扫图");
+        assert!(!folder.is_dir(), "owner 孤儿图片夹必须清理");
+    }
+
+    #[test]
+    fn bubble_pending_image_is_owner_scoped_and_signature_deduped() {
+        let st = storage();
+        let dir = temp_images_dir();
+        let url = "https://example.com/pending.png".to_string();
+        let specs = [
+            NewBlockSpec {
+                kind: BlockKind::Text,
+                text: PENDING_IMAGE_TEXT.to_string(),
+                image_hash: None,
+                image_file: None,
+                image_origin: None,
+                source_url: Some(url.clone()),
+            },
+            NewBlockSpec::text("尾"),
+        ];
+        let item = st
+            .add_bubble_with_blocks(&specs)
+            .expect("写入必须成功")
+            .added_item();
+        assert!(
+            matches!(
+                st.add_bubble_with_blocks(&specs).expect("去重判定"),
+                BubbleAddOutcome::Duplicate
+            ),
+            "整条签名重复必须拒收"
+        );
+        let blocks = st.bubble_blocks(item.id).expect("读块");
+        let pending_id = blocks[0].id;
+        assert!(st
+            .pending_image_matches(BlockOwner::Bubble, item.id, pending_id, &url)
+            .expect("匹配"));
+        // 别的域同 block id 不匹配（owner 双条件）
+        assert!(!st
+            .pending_image_matches(BlockOwner::Note, item.id, pending_id, &url)
+            .expect("匹配"));
+        st.complete_pending_image(
+            BlockOwner::Bubble,
+            &dir,
+            item.id,
+            pending_id,
+            &url,
+            &png_bytes(),
+            Some("pasted.png"),
+            None,
+            "261028000011",
+            None,
+            None,
+        )
+        .expect("升级必须成功")
+        .expect("占位仍在必须命中");
+        let blocks = st.bubble_blocks(item.id).expect("读块");
+        assert_eq!(blocks[0].kind, BlockKind::Image);
+        assert!(blocks.iter().any(|b| b.kind == BlockKind::Text));
+    }
+
+    #[test]
+    fn sweep_does_not_touch_other_owner_prefix() {
+        // 域隔离红线：bubble 清扫只认 bubble_ 前缀，note_/board_ 一行不碰。
+        let st = storage();
+        let dir = temp_images_dir();
+        let note_dir = dir.join("note_261028_1");
+        let board_dir = dir.join("board_261028_1");
+        std::fs::create_dir_all(&note_dir).expect("造 note 夹");
+        std::fs::create_dir_all(&board_dir).expect("造 board 夹");
+        assert_eq!(
+            st.sweep_orphan_images(BlockOwner::Bubble, &dir)
+                .expect("清扫必须成功"),
+            0
+        );
+        assert!(note_dir.is_dir(), "note 夹不受 bubble 清扫影响");
+        assert!(board_dir.is_dir(), "board 夹不受 bubble 清扫影响");
     }
 }

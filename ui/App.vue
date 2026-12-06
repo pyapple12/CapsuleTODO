@@ -329,7 +329,9 @@ watch(
 // 切页编排（design tabs.js 同款）：回清单页重拉兜底 + 归档按钮出入场动画
 // （离清单页塌缩+粒子迸裂、回清单页粒子汇聚+回弹弹出——仅此处编排，与板开合解耦）；
 // 切页收口未决删除确认（A2 = design tabs.js rollbackDelConfirms）
-watch(activeTab, (tab) => {
+watch(activeTab, (tab, prev) => {
+  // PL028：离开白板页先落库（保留"切页 flush"语义；编辑器防抖之外的双保险）
+  if (prev === "whiteboard" && tab !== "whiteboard") void whiteboardRef.value?.flush();
   // FIX015.33：切页即收详情（含仍在解码的图片气泡，由 DetailOverlay 代际守卫兜底）。
   closeDetail();
   rollbackAllDelConfirms();
@@ -547,7 +549,7 @@ onUnmounted(() => {
     </div>
     <!-- 白板页常驻挂载（v-show）：组件内草稿状态不因切页丢失 -->
     <div v-show="activeTab === 'whiteboard'" class="page" id="page-whiteboard">
-      <WhiteboardView ref="whiteboardRef" />
+      <WhiteboardView ref="whiteboardRef" :active="activeTab === 'whiteboard'" />
     </div>
     <!-- 归档板（PL011）：按钮常驻清单页左上角（切页由 archive-fx 出入场动画编排，
          非清单页塌缩隐藏）；v-if 会销毁按钮出入场状态，故常驻挂载 -->

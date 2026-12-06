@@ -15,9 +15,9 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
+use capsule_todo::block::{Block, BlockKind, BlockOwner, BOARD_OWNER_ID};
 use capsule_todo::paths;
 use capsule_todo::storage::{BubbleAddOutcome, Storage};
-use capsule_todo::todo::{NoteBlock, NoteBlockKind};
 
 const HOUR: i64 = 3600 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -101,8 +101,11 @@ fn main() {
     // 可拨动注入时钟：从当前时刻起，逐条拨到目标 created_at/done_at
     let clock = Arc::new(AtomicI64::new(now_ms()));
     let clock2 = Arc::clone(&clock);
-    let storage = match Storage::open_with_now(&db, Arc::new(move || clock2.load(Ordering::SeqCst)))
-    {
+    let storage = match Storage::open_with_now_and_images(
+        &db,
+        Arc::new(move || clock2.load(Ordering::SeqCst)),
+        Some(&images_dir),
+    ) {
         Ok(s) => s,
         Err(err) => {
             eprintln!("打开库失败：{err}\n（若提示数据库被锁，请先关闭正在运行的 APP 再注入）");
@@ -145,18 +148,18 @@ fn main() {
             } else {
                 NOTE_POOL[i % NOTE_POOL.len()]
             };
-            // PL027：详情为块模型（一段一行一块）——按行拆块注入
-            let blocks: Vec<NoteBlock> = note
+            // PL028：详情为块模型（一段一行一块）——按行拆块注入
+            let blocks: Vec<Block> = note
                 .split('\n')
-                .map(|line| NoteBlock {
+                .map(|line| Block {
                     id: 0,
-                    kind: NoteBlockKind::Text,
+                    kind: BlockKind::Text,
                     text: line.trim_end_matches('\r').to_string(),
                     image_file: None,
                 })
                 .collect();
             storage
-                .set_note_blocks(&images_dir, item.id, &blocks)
+                .set_blocks(BlockOwner::Note, &images_dir, item.id, &blocks)
                 .expect("写详情块必须成功");
         }
     }
@@ -187,13 +190,34 @@ fn main() {
         }
     }
 
-    // —— 白板：追加一段检查文本（不覆盖既有草稿）——
+    // —— 白板：追加一段检查文本（不覆盖既有草稿；PL028 起为 board 块序列）——
     let stamp = chrono_stamp(base);
-    let board = storage.load_whiteboard().expect("读白板必须成功");
-    let appended = format!(
-        "{board}\n【注入检查 {stamp}】白板整板阅读样本：把这一段写长一些，让内容高度超过玻璃板，观察文字滑过上下溶解带、▲▼ 三角显隐、到底抬带与板内滑杆跟随——随手记的内容在此只是过客，玻璃负责记住，人类负责醒来。\n"
-    );
-    storage.save_whiteboard(&appended).expect("存白板必须成功");
+    let mut board = storage
+        .blocks(BlockOwner::Board, BOARD_OWNER_ID)
+        .expect("读白板块必须成功");
+    if board.is_empty() {
+        board.push(Block {
+            id: 0,
+            kind: BlockKind::Text,
+            text: String::new(),
+            image_file: None,
+        });
+    }
+    for line in format!(
+        "【注入检查 {stamp}】白板整板阅读样本：把这一段写长一些，让内容高度超过玻璃板，观察文字滑过上下溶解带、▲▼ 三角显隐、到底抬带与板内滑杆跟随——随手记的内容在此只是过客，玻璃负责记住，人类负责醒来。"
+    )
+    .split('\n')
+    {
+        board.push(Block {
+            id: 0,
+            kind: BlockKind::Text,
+            text: line.to_string(),
+            image_file: None,
+        });
+    }
+    storage
+        .set_blocks(BlockOwner::Board, &images_dir, BOARD_OWNER_ID, &board)
+        .expect("存白板必须成功");
 
     // —— 摘要 ——
     let todos = storage.list().expect("复读清单必须成功");

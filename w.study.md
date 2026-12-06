@@ -13,7 +13,7 @@ CapsuleTODO：玻璃质感的桌面 Todo 看板。固定在桌面、以玻璃为
 [展示] ui/（Vue）                  玻璃板 + 清单勾选，业务逻辑零含量
 ```
 
-系列定位：CapsuleRetro（包装游戏）→ CapsulePlan（落定计划）→ CapsulePulse（记录时间）→ **CapsuleTODO（桌面清单）**。
+系列定位：同作者当前三个桌面项目——CapsulePulse（记录时间）、**CapsuleTODO（桌面清单）**、AccelWorld（天穹时钟）。
 
 ## 2. 目录结构与模块职责
 

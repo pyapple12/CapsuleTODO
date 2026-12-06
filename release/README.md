@@ -27,15 +27,15 @@
 
 ### 气泡（临时剪贴板）
 
-- **文字**：复制文字后按全局热键（默认 **Ctrl + Alt + C**）；选中文字直接按热键也行；
+- **文字 / 图文**：复制文字或网页里的「文字 + 图片」后按全局热键（默认 **Ctrl + Alt + C**）；选中文字直接按热键也行；
 - **图片**：截图到剪贴板、或复制一个图片文件后按热键，图片也会收进气泡页；
-- **看内容**：单击气泡看全文 / 看大图；图片详情里**双击图片用系统默认程序打开原图**；
-- **复制回**：双击气泡把内容写回剪贴板——文字照常；图片保真（截图带透明通道，图片文件保留原名）；
-- 支持拖动排序；攒满上限（默认 5 条）出现红色提醒。
+- **看内容**：单击气泡打开只读详情，可跨块拖选、`Ctrl+A`、`Ctrl+C`；**双击图片用系统默认程序打开原图**；
+- **复制回**：双击气泡把整条内容写回剪贴板——文字照常；图片保真（截图带透明通道，图片文件保留原名）；
+- 列表显示首块内容，含图片时有红点角标；支持拖动排序，攒满上限（默认 5 条）出现红色提醒。
 
 ### 白板
 
-随写随存的临时记事板，切换页签即可使用，内容自动保存。
+随写随存的临时记事板，支持文字与图片混排，切换页签即可使用，内容自动保存；`Ctrl+S` 保存并退出输入。
 
 ### 窗口
 
@@ -61,6 +61,8 @@
 - `data\todo.db`——待办、归档、气泡、白板的全部内容；
 - `data\images\`——图片气泡与详情图块的文件（每个图片一个小文件夹）。
 
+从旧版本升级时，首次启动会自动迁移 `todo.db`，并在 `data\` 生成 `todo.db.bak-*` 备份；确认数据无误后可手动删除。
+
 **备份** = 把这两个文件夹复制走；**恢复** = 覆盖回来。
 
 ## 退出
@@ -80,6 +82,29 @@
 **系统要求？** Windows 10 / 11（64 位）。
 
 ## 更新日志
+
+### v0.2.5
+
+**新增**
+
+- 💬 **气泡图文混排**：捕获网页文字 + 图片时按段落 / 图片切块保存，不再只取首段；
+- 🔒 **气泡只读详情**：支持跨块框选、`Ctrl+A`、`Ctrl+C`，图片双击开原图；编辑键不响应；
+- 🧽 **白板图文混排**：白板支持文字与图片混排，`Ctrl+S` 保存并退出输入；
+- 🔴 **气泡列表预览**：显示首块内容，含图片时显示红点角标。
+
+**优化**
+
+- 🗃️ **统一块存储**：清单详情、气泡、白板共用块表，旧数据首次启动自动迁移并生成备份；
+- 📋 **捕获策略**：剪贴板有富内容时直接捕获，否则捕获当前选中内容；
+- 📏 **笔记边界**：三类内容统一为 10,000 字符 / 100 块。
+
+**修复**
+
+- 详情板关闭 / 切换条目后笔记红点不刷新；
+- 远端图占位块被键盘拆合后下载完成丢图；
+- 长按全局热键重复触发并反复覆盖剪贴板；
+- 窗口默认落位被侧边 / 顶部任务栏遮挡；
+- 末块为图片时自动保存停止。
 
 ### v0.2.4
 
@@ -153,7 +178,7 @@
 
 ---
 
-CapsuleTODO V0.2.4 · 仅供学习交流使用
+CapsuleTODO V0.2.5 · 仅供学习交流使用
 
 ---
 
@@ -184,15 +209,15 @@ A glassy desktop Todo board that stays in a corner of your desktop — jot and t
 
 ### Bubbles (Clipboard)
 
-- **Text**: copy text and press the hotkey (default **Ctrl + Alt + C**); selecting text and pressing the hotkey also works;
+- **Text / rich content**: copy text, or text and images from a web page, then press the hotkey (default **Ctrl + Alt + C**); selecting text and pressing the hotkey also works;
 - **Images**: screenshot to the clipboard, or copy an image file, then press the hotkey;
-- **View**: click a bubble for the full text / large image; in an image bubble **double-click the image to open the original**;
-- **Copy back**: double-click a bubble to copy it back — text as usual; images are faithful (transparency kept, original file name kept);
-- Drag to reorder; a red warning appears when you reach the limit (default 5).
+- **View**: click a bubble for a read-only detail view with cross-block selection, `Ctrl+A` and `Ctrl+C`; **double-click an image to open the original**;
+- **Copy back**: double-click a bubble to copy the whole content back — text as usual; images are faithful (transparency kept, original file name kept);
+- The list shows the first block and a red badge when images are present; drag to reorder; a red warning appears at the limit (default 5).
 
 ### Whiteboard
 
-A scratch pad that saves as you type — just switch to its tab.
+A scratch pad with mixed text and images — switch to its tab; content saves automatically, and `Ctrl+S` saves and leaves editing.
 
 ### Window
 
@@ -218,6 +243,8 @@ A scratch pad that saves as you type — just switch to its tab.
 - `data\todo.db` — todos, archive, bubbles and whiteboard;
 - `data\images\` — image files for image bubbles and detail image blocks (one folder per image).
 
+On upgrade, the first launch migrates `todo.db` automatically and writes a `todo.db.bak-*` backup under `data\`; delete it after checking your data.
+
 Back up = copy these two folders; restore = copy them back.
 
 ## Exit
@@ -237,6 +264,29 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 **Requirements?** Windows 10 / 11 (64-bit).
 
 ## Changelog
+
+### v0.2.5
+
+**Added**
+
+- 💬 **Rich bubbles**: web text + images are captured as separate paragraph and image blocks instead of only the first paragraph;
+- 🔒 **Read-only bubble details**: cross-block selection, `Ctrl+A` and `Ctrl+C`, double-click an image to open the original, editing keys ignored;
+- 🧽 **Rich whiteboard**: mixed text and images, with `Ctrl+S` to save and leave editing;
+- 🔴 **Bubble list previews**: first block shown, with a red badge when images are present.
+
+**Improved**
+
+- 🗃️ **Unified block storage**: todo details, bubbles and the whiteboard share one block table; old data migrates on first launch with a backup;
+- 📋 **Capture strategy**: rich clipboard content is captured directly, otherwise the current selection is captured;
+- 📏 **Note limits**: one consistent limit of 10,000 characters / 100 blocks.
+
+**Fixed**
+
+- Note dot not refreshing after closing the detail panel or switching items;
+- Remote-image placeholder losing its image when split or merged before the download finished;
+- Holding the global hotkey auto-repeating and repeatedly overwriting the clipboard;
+- Default window position covered by side or top taskbars;
+- Autosave stopping when the last block was an image.
 
 ### v0.2.4
 
@@ -310,4 +360,4 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 
 ---
 
-CapsuleTODO V0.2.4 · For learning and exchange only
+CapsuleTODO V0.2.5 · For learning and exchange only

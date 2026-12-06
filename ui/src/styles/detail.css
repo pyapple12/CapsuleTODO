@@ -422,7 +422,8 @@
   pointer-events: none;
 }
 
-#detail-note .note-block.sel-crossing .note-block-text::selection {
+#detail-note .note-block.sel-crossing .note-block-text::selection,
+#wb-board .note-block.sel-crossing .note-block-text::selection {
   background: transparent;
 }
 
@@ -543,4 +544,87 @@
   .note-block.shifting {
     transition: none;
   }
+}
+
+/* ===== PL028：块编辑器跨宿主（清单详情 / 白板 / 气泡只读） ===== */
+
+/* 编辑器根是纯块列表容器（无内距/背景），滚动与内距仍由宿主 `.note-scroll` 承担 */
+.block-editor {
+  position: relative;
+}
+
+/* 白板块区：沿用旧 textarea 内距的视觉节奏（上 8 / 左右 2 + 块自身 10 / 下 8） */
+.note-scroll.board-blocks {
+  padding: 8px 2px;
+}
+
+/* 白板载入失败禁编辑：整体降透明 + 指针穿透（拖拽机制也不启动） */
+.block-editor.block-editor-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* 白板/气泡根上的跨块拖选压制（清单详情由 `.detail-overlay.cross-selecting` 承担） */
+.block-editor.cross-selecting .note-block-text,
+.bubble-block-view.cross-selecting .note-block-text {
+  pointer-events: none;
+}
+
+/* 气泡只读块视图：内容区上下 0 / 左右 2（沿 PL025 定案），图块与文本块沿用块配方 */
+.note-scroll.bubble-blocks {
+  padding: 0 2px;
+}
+
+.bubble-block-view {
+  position: relative;
+}
+
+/* 气泡全文内距定案（PATCH002.52 / PL028）：容器左右 2 ⇒ 文本块自身 0，
+ * 覆盖层同步同款内距（否则字符级命中与高亮错位） */
+.bubble-blocks .note-block-text,
+.bubble-blocks .note-block-sel-overlay {
+  padding: 0;
+}
+
+.bubble-block-text {
+  cursor: text;
+  user-select: text;
+}
+
+/* 只读图块：不挂 `.note-block-image`（拖拽机制按该类识别图块），样式同款补齐；
+ * 气泡图内距沿 PATCH002.52：上下 1（容器左右 2） */
+.note-block-readimage {
+  padding: 4px 10px;
+}
+
+.bubble-blocks .note-block-readimage {
+  padding: 1px 0;
+}
+
+.note-block-readimage.note-block-selected .note-block-img {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.note-block-readimage.note-block-sel .note-block-img {
+  box-shadow: 0 0 0 2px var(--sel-bg);
+}
+
+.bubble-blocks-empty,
+.bubble-blocks-error {
+  margin: 12px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  opacity: 0.65;
+}
+
+.bubble-blocks-error {
+  color: var(--danger);
+  font-weight: 700;
+  opacity: 1;
+}
+
+/* 白板原生选区与详情同色（自绘高亮已用 --sel-bg；这是单块内原生选区） */
+#wb-board ::selection {
+  background: var(--sel-bg);
+  color: var(--ink);
 }

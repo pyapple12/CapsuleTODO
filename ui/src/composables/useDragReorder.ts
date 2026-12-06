@@ -118,8 +118,8 @@ export function defaultSwapRule(ctx: DragCtx, eff: number): number {
 
 /** 拖拽目标注册项（差异点全在此——机制本体零差异） */
 export interface DragTarget {
-  /** 目标名（清单 todos / 气泡 bubbles / 详情块 note——对应 invoke 命令前缀） */
-  name: "todos" | "bubbles" | "note";
+  /** 目标名（清单 todos / 气泡 bubbles / 详情块 note / 白板块 board） */
+  name: "todos" | "bubbles" | "note" | "board";
   /** 列表容器 id（scopeId：todo-active / bubble-list） */
   scopeId: string;
   /** 行选择器（命中与快照用） */
@@ -265,7 +265,8 @@ export const DRAG_TARGETS: DragTarget[] = [
       // PATCH002.77：Shift+点击 = 跨块扩选——不起拖、也不许清掉刚提升的选区锚点
       if (e.shiftKey) return false;
       if (!isNoteDragTarget(e.target as HTMLElement)) return false;
-      noteHooks.onDown?.(); // 轻量：只清选区；全量保存延到 onEngage（FIX014.34）
+      // 轻量：只清选区；全量保存延到 onEngage（FIX014.34）；hook 返 false = 禁编辑态不起拖
+      if (noteHooks.onDown?.() === false) return false;
       return true;
     },
     onEngage() {
@@ -285,23 +286,64 @@ export const DRAG_TARGETS: DragTarget[] = [
       noteHooks.rerender?.(ctx);
     },
   },
+  {
+    // PL028 白板（owner=board/1）：与详情块同一套机制，作用域改成白板滚动容器
+    name: "board",
+    scopeId: "wb-board",
+    rowSel: ".note-block",
+    itemSel: ".note-block",
+    ghostClass: "note-block note-ghost",
+    keepGhost: true,
+    autoScrollProbe: "pointer",
+    autoScrollZone: 12,
+    swapRule: noteSwapRule,
+    onDown(_row, e) {
+      if (e.shiftKey) return false;
+      if (!isNoteDragTarget(e.target as HTMLElement)) return false;
+      if (boardHooks.onDown?.() === false) return false;
+      return true;
+    },
+    onEngage() {
+      boardHooks.onEngage?.();
+    },
+    commit(ctx) {
+      const ul = document.getElementById("wb-board");
+      if (!ul) return;
+      const slots = [...ul.querySelectorAll(".note-block")]
+        .map((r) => Number((r as HTMLElement).dataset.rowId))
+        .filter((slot) => Number.isInteger(slot) && slot !== ctx.id);
+      slots.splice(ctx.toIdx, 0, ctx.id);
+      boardHooks.commit?.(slots);
+    },
+    rerender(ctx) {
+      boardHooks.rerender?.(ctx);
+    },
+  },
 ];
 
 /** 详情块拖拽钩子（组件层注入：按下清选 / 起拖保存 / 落点提交 / 收场重绘；机制本体零差异） */
 const noteHooks: {
-  onDown?: () => void;
+  onDown?: () => boolean | void;
+  onEngage?: () => void;
+  commit?: (slots: number[]) => void;
+  rerender?: (ctx?: DragCtx) => void;
+} = {};
+
+/** 白板块拖拽钩子（PL028：与 note 同构，作用域独立） */
+const boardHooks: {
+  onDown?: () => boolean | void;
   onEngage?: () => void;
   commit?: (slots: number[]) => void;
   rerender?: (ctx?: DragCtx) => void;
 } = {};
 
 /**
- * 安装详情块拖拽钩子（DetailOverlay 挂载时调用一次）
- * @param hooks onDown（按下轻量清选）/ onEngage（真正长按起拖时 flush 保存）/
+ * 安装详情块拖拽钩子（BlockEditor 以 ownerKind=note 挂载时调用一次）
+ * @param hooks onDown（按下轻量清选，返 false 禁起拖）/ onEngage（真正长按起拖时 flush）/
  *   commit（槽位序 → 真实块序落库）/ rerender（收场重拉块列表）
  */
 export function installNoteDragHooks(hooks: {
-  onDown: () => void;
+  onDown: () => boolean | void;
   onEngage: () => void;
   commit: (slots: number[]) => void;
   rerender: (ctx?: DragCtx) => void;
@@ -310,6 +352,22 @@ export function installNoteDragHooks(hooks: {
   noteHooks.onEngage = hooks.onEngage;
   noteHooks.commit = hooks.commit;
   noteHooks.rerender = hooks.rerender;
+}
+
+/**
+ * 安装白板块拖拽钩子（BlockEditor 以 ownerKind=board 挂载时调用一次）
+ * @param hooks 同 installNoteDragHooks；作用域 = #wb-board
+ */
+export function installBoardDragHooks(hooks: {
+  onDown: () => boolean | void;
+  onEngage: () => void;
+  commit: (slots: number[]) => void;
+  rerender: (ctx?: DragCtx) => void;
+}): void {
+  boardHooks.onDown = hooks.onDown;
+  boardHooks.onEngage = hooks.onEngage;
+  boardHooks.commit = hooks.commit;
+  boardHooks.rerender = hooks.rerender;
 }
 
 // 组件层注入的收场重拉句柄：cancelPendingClick / markSuppress / rerenderTodos /

@@ -513,6 +513,66 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
         .position(|window| window.eq_ignore_ascii_case(needle))
 }
 
+/// 从 Windows CF_HTML（"HTML Format"）载荷提取可解析片段（PATCH002.24 写入口的逆操作）。
+/// 优先按头部 `StartFragment:` / `EndFragment:` 的 **UTF-8 字节偏移**切片；偏移缺失/越界/
+/// 不落在字符边界时回落到 `<!--StartFragment-->` 标记；仍无标记则剥掉头部属性行，返回
+/// 首个 `<` 起的正文。非 CF_HTML（纯 HTML 串）原样返回，调用方直接交 [`parse`]。
+pub fn cf_html_fragment(payload: &str) -> &str {
+    let header_len = payload.len().min(4096);
+    let header = &payload[..floor_char_boundary(payload, header_len)];
+    let start = header
+        .lines()
+        .find_map(|line| parse_header_offset(line, "StartFragment:"));
+    let end = header
+        .lines()
+        .find_map(|line| parse_header_offset(line, "EndFragment:"));
+    if let (Some(start), Some(end)) = (start, end) {
+        if start < end
+            && end <= payload.len()
+            && payload.is_char_boundary(start)
+            && payload.is_char_boundary(end)
+        {
+            return &payload[start..end];
+        }
+    }
+    const START_MARK: &str = "<!--StartFragment-->";
+    const END_MARK: &str = "<!--EndFragment-->";
+    if let Some(mark) = payload.find(START_MARK) {
+        let from = mark + START_MARK.len();
+        let to = payload[from..]
+            .find(END_MARK)
+            .map(|rel| from + rel)
+            .unwrap_or(payload.len());
+        return &payload[from..to];
+    }
+    match payload.find('<') {
+        Some(at) => &payload[at..],
+        None => payload,
+    }
+}
+
+/// 头部行解析：`StartFragment:0000000123` → Some(123)；行前缀不匹配/无数字 → None。
+fn parse_header_offset(line: &str, key: &str) -> Option<usize> {
+    let rest = line.trim_start().strip_prefix(key)?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// 向下取整到 UTF-8 字符边界（CF_HTML 头部为 ASCII，正常不会截断多字节；防御性处理）。
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +885,36 @@ mod tests {
             parse("<img src=\"\">"),
             vec![HtmlPart::Image(String::new())]
         );
+    }
+
+    #[test]
+    fn cf_html_fragment_reads_byte_offsets() {
+        // 与写入口同源：含中文片段也必须按 UTF-8 字节偏移精确切中。
+        let payload = crate::clipboard_image::build_cf_html("<p>前文<img src=\"x.png\">后文</p>");
+        let fragment = cf_html_fragment(&payload);
+        assert_eq!(fragment, "<p>前文<img src=\"x.png\">后文</p>");
+        assert!(parse(fragment)
+            .iter()
+            .any(|part| matches!(part, HtmlPart::Image(src) if src == "x.png")));
+    }
+
+    #[test]
+    fn cf_html_fragment_falls_back_to_markers_and_plain_html() {
+        let payload = "Version:0.9\r\nStartHTML:0000000000\r\n<!--StartFragment--><p>正文</p><!--EndFragment-->";
+        assert_eq!(cf_html_fragment(payload), "<p>正文</p>");
+        assert_eq!(cf_html_fragment("<p>纯 HTML</p>"), "<p>纯 HTML</p>");
+        // 偏移越界 → 标记兜底；标记也没有 → 从首个 '<' 起。
+        let bad = "Version:0.9\r\nStartFragment:99999999\r\nEndFragment:99999999\r\n<p>甲</p>";
+        assert_eq!(cf_html_fragment(bad), "<p>甲</p>");
+        // 零偏移（部分应用写 0）不得当空片段，回落到标记/正文。
+        let zero = "Version:0.9\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n<p>乙</p>";
+        assert_eq!(cf_html_fragment(zero), "<p>乙</p>");
+    }
+
+    #[test]
+    fn cf_html_fragment_rejects_missing_end_fragment() {
+        let payload = "Version:0.9\r\nStartFragment:0000000100\r\n<p>正文</p>";
+        // 只有 StartFragment 无 EndFragment：不按半截偏移切，回落到首个 '<'。
+        assert_eq!(cf_html_fragment(payload), "<p>正文</p>");
     }
 }

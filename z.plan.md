@@ -7,6 +7,8 @@
 
 （从新到旧；版本号 = 提交四段式，详见 AGENTS.md 版本线）
 
+- **V0.2.5.4 气泡与白板块模型（PL028）**（2026-12-06：统一 `blocks` 表 + 三域迁移；气泡捕获切块 / 只读详情 / 角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件绿；2026-12-07 用户 live 基本路径验收通过；随 v0.2.5 发布）→ 附录 PL028
+- **V0.2.5.3 块模型定案与文档整理**（2026-12-06，commit `2c2a954`：PL028 方案定案，AGENTS / 计划书 / 任务清单回写；无代码变更）→ 附录 PL028
 - **V0.2.5.2 热键防长按重复与迁移回填测试补强**（2026-12-03，commit `eeb33e2`：`RegisterHotKey` 加 `MOD_NOREPEAT`；`todos/bubbles.sort_order` 回填直查断言；观察项复核 R6/R12a 修复）→ 附录 A021 / FIX021.5–.6
 - **V0.2.5.1 审计 P3 修复与自动发版流程**（2026-12-03，commit `834e4f1`：详情快照补 `changed` 广播 / pending 占位拆合守卫 / 默认落位改工作区；新增 `release.yml`；观察项 P62–P66 / T61–T64 登记）→ 附录 A021
 - **A021 第19轮全量审计闭环**（2026-12-03：P0–P2 无，P3×3 修复；观察项按独立根因复核并归并）→ 附录 A021
@@ -59,8 +61,6 @@
 - **PL001 玻璃壳与最小清单闭环**（2026-09-17 收口，用户目验全过；提交随一期收口统一执行）→ 附录 PL001
 
 ## 二、待完成
-
-**进行中：PL028 气泡详情 + 白板 → 块模型**（2026-10-18 立项；2026-12-06 定案：单张 `blocks` 表 / 气泡捕获按块切且详情只读 / 白板可编辑 / 首块预览 + 图角标 / 10,000 字符 + 100 块；方案见附录 PL028，执行拆条见 x.progress.md）。
 
 **下一项：多语言化 / i18n**（2026-12-06 用户定案提前，优先于跨平台适配；范围待细化：界面文案、托盘菜单、设置项、发布说明与日期/时间格式；语言切换策略与资源文件组织待立项讨论）。
 
@@ -1288,7 +1288,7 @@ PATCH001 新增面两路独立最严审零缺陷（谓词/边界/分层/锁纪�
 > 方案要点（2026-12-06 讨论后修订）：
 >
 > - **存储**：单张多态 **`blocks(owner_kind TEXT, owner_id INTEGER, sort_order, kind, text, image_hash, image_file, image_origin, source_url, deleted_at)`**；`owner_kind ∈ {note, bubble, board}`（Rust 枚举，不建 SQLite CHECK）；`bubbles` 保留 `id` / `sort_order` 作为薄壳列表（内容列退役）；`whiteboard` 表退役（`owner_kind='board'`, `owner_id=1`）；迁移 `note_blocks` + `bubbles` + `whiteboard.content`，迁移后 DROP 旧列 / 旧表；引用计数 / 孤儿清扫 / 落盘前缀（`note_` / `bubble_` / `board_`）按 owner 分派，不做跨域去重
-> - **命令**：`note_blocks_*` 泛化为 `blocks_*(ownerKind, ownerId, …)`，校验单点 `validate_blocks`（至少一个文本块 / 无换行 / 10,000 字符 / 100 块 / 末块不为图）；远端图任务与事件泛化 owner
+> - **命令**：`note_blocks_*` 泛化为 `blocks_*(ownerKind, ownerId, …)`，校验单点 `validate_blocks`（至少一个文本块 / 无换行 / 10,000 字符 / 100 块；末块为图是编辑期中间态，前端保存点归一）；远端图任务与事件泛化 owner
 > - **气泡捕获 = 按块规范切**：CF_HTML 优先（段落 / 换行 → 文本块，`<img>` → 图块；`data:` 直解、http(s) 占位 + 后台下载），无有效 HTML → 位图（单图块）→ 纯文本（按段落切）；两条入口（热键 / 手动）同优先级，热键前置图检测让位给 HTML
 > - **气泡详情 = 只读块渲染**：无编辑器 / Ctrl+V / 保存链 / 撤销 / 块拖拽；支持与清单详情一致的跨块拖选、Shift 扩选、Ctrl+A、Ctrl+C（统一 `blocks_copy_selection`），图块双击开原图；Ctrl+X / Delete / Enter / Backspace 不响应
 > - **气泡列表**：预览 = 首块文本；首块为图 → 占位文案（截图按文件夹时间戳、文件图按原名）；含任意图块 → todo 同款红点角标（absolute top 4 / left 4、9px、`--danger`）；列表拖拽顺序仍走 `bubbles.sort_order` / `bubble_reorder`
@@ -1339,7 +1339,9 @@ PATCH001 新增面两路独立最严审零缺陷（谓词/边界/分层/锁纪�
 >
 > 风险：结构性重构（存储 + 命令 + 前端三层）；**PL028.3 编辑器抽取为最高风险**（3500 行 DetailOverlay）；迁移须在真实库副本验证；气泡“只读、只可框选复制”属产品语义变化，Release 说明需明示。
 >
-> 状态：🚧 **已立项、已定案、待实施**（2026-10-18 立项；2026-12-06 讨论修订；执行记录见 x.progress.md PL028 组）
+> 状态：✅ **已完成（2026-12-06）**——统一 `blocks` 表 + 三域迁移（note / bubble / board）；气泡捕获切块 / 只读详情 / 首块预览 + 图角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件全绿。**2026-12-07 用户 live 基本路径验收通过（清单 / 气泡 / 白板基本功能）**；详细场景未做。随 **v0.2.5** 发布（提交 V0.2.5.4）。
+>
+> 实施：`core/src/block.rs`、`core/src/commands/blocks.rs`、`core/src/storage.rs`（迁移 / 引用清扫）、`ui/src/components/BlockEditor.vue`、`ui/src/components/BubbleBlockView.vue`；`whiteboard.rs` / `commands/whiteboard.rs` 退役；命令统一 `blocks_*`；事件 `block-image-ready` / `block-image-failed`。
 
 ---
 

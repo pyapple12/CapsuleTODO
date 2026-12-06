@@ -100,6 +100,45 @@ describe("BubblesView 捕获在飞锁（FIX017.11）", () => {
     expect(wrapper.find(".b-text").text()).toBe("拖拽中到达");
   });
 
+  it("has_image 显示 todo 同款红点（文字预览仍走 item.text）", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bubble_list") {
+        return {
+          items: [
+            { id: 1, text: "带图气泡", kind: "Text", has_image: true },
+            { id: 2, text: "纯文气泡", kind: "Text", has_image: false },
+          ],
+        };
+      }
+      return undefined;
+    });
+    wrapper = mount(BubblesView, { props: { maxBubbles: 5 } });
+    await flushPromises();
+
+    const rows = wrapper.findAll(".bubble-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].find(".note-dot").exists()).toBe(true);
+    expect(rows[1].find(".note-dot").exists()).toBe(false);
+    expect(rows[0].find(".b-text").text()).toBe("带图气泡");
+  });
+
+  it("列表双击整条复制走 bubble_copy（保留 CF_HDROP 语义）", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bubble_list") {
+        return { items: [{ id: 5, text: "abc", kind: "Text", has_image: false }] };
+      }
+      return undefined;
+    });
+    wrapper = mount(BubblesView, { props: { maxBubbles: 5 } });
+    await flushPromises();
+    await wrapper.find(".bubble-row").trigger("dblclick");
+    await flushPromises();
+
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "bubble_copy");
+    expect(copyCall?.[1]).toEqual({ id: 5 });
+    expect(wrapper.find("button.capture").text()).toContain("已复制");
+  });
+
   it("拖拽前已在飞的旧响应不能绕过冻结", async () => {
     let releaseOld!: (value: { items: Array<{ id: number; text: string; kind: string }> }) => void;
     const oldGate = new Promise<{ items: Array<{ id: number; text: string; kind: string }> }>(

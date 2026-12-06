@@ -10,6 +10,9 @@ import "./src/styles/settings.css";
 import "./src/styles/todos.css";
 import "./src/styles/bubbles.css";
 import "./src/styles/whiteboard.css";
+// PL028：块 DOM 由 BlockEditor / BubbleBlockView 跨宿主复用（详情 + 白板）——
+// 详情样式必须全局挂载，scoped 只能命中组件根、打不进子组件内部
+import "./src/styles/detail.css";
 import { installMockInvoke } from "./src/dev/mock-invoke";
 
 // ===== WebView 网页行为抑制（2026-09-28 目验定案）：F5/Ctrl+R 刷新与右键菜单是

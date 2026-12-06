@@ -3,6 +3,7 @@
 //! 亚克力，收板/失焦摘回纯透明（glass_backdrop.rs）；前端 30% 分态纱保留，
 //! 聚焦/失焦发 window-focus 事件驱动纱态与交互。
 
+pub mod block;
 pub mod bubble;
 pub mod capture;
 pub mod clipboard_image;
@@ -25,7 +26,6 @@ mod test_support;
 pub mod todo;
 pub mod tray;
 pub mod util;
-pub mod whiteboard;
 pub mod window_icon;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -255,33 +255,37 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if crate::single_instance::enforce(APP_IDENTIFIER) == crate::single_instance::Gate::Second {
         std::process::exit(crate::single_instance::SECOND_INSTANCE_EXIT);
     }
-    // 运行时数据双落址（PL002）：dev = 仓库根 / release = exe 同级；库打开失败启动即报错
+    // 运行时数据双落址（PL002）：dev = 仓库根 / release = exe 同级；库打开失败启动即报错。
+    // PL028：生产打开带图片目录——旧库 `bubbles.image` BLOB 迁移需要落盘；迁移前自动备份。
     let db = paths::db_path()?;
-    let storage = Storage::open(&db).map_err(|err| format!("清单库打开失败（{db:?}）：{err}"))?;
-    // PL025 图片载荷落盘化：存量 BLOB → 文件 + 退役 image 列（须在资产协议注册前；
-    // 失败严格报错不静默丢图）
     let images = paths::images_dir()?;
-    storage
-        .migrate_blobs_to_files(&images, &util::local_stamp())
-        .map_err(|err| format!("图片存量迁移失败：{err}"))?;
-    storage
-        .drop_image_column()
-        .map_err(|err| format!("image 列退役失败：{err}"))?;
-    // FIX014.2：启动收口上次异常退出残留的软删除图块（正常关板由 note_blocks_purge_deleted
-    // 清理）；失败 best-effort 只落日志，不阻断启动。
-    if let Err(err) = storage.purge_deleted_note_blocks(&images, None) {
+    let storage = Storage::open_with_images(&db, &images)
+        .map_err(|err| format!("清单库打开失败（{db:?}）：{err}"))?;
+    // FIX014.2 / PL028：启动收口上次异常退出残留的软删除块（正常关板由
+    // blocks_purge_deleted 清理）；失败 best-effort 只落日志，不阻断启动。
+    if let Err(err) = storage.purge_deleted_blocks(None, None, &images) {
         crate::diag::warn_diag(&format!(
-            "启动软删除图块清理失败（best-effort 不阻断）：{err}"
+            "启动软删除块清理失败（best-effort 不阻断）：{err}"
         ));
     }
-    // PATCH002.46 启动清扫：清掉无块引用的 `note_*` 图片夹（历史孤儿 + 崩溃残留）。
-    // 失败 best-effort 只落日志——残留文件代价小于阻断启动（沿"详情图删除失败不阻断"先例）
-    if let Err(err) = storage.sweep_orphan_note_images(&images) {
-        crate::diag::warn_diag(&format!("启动详情图清扫失败（best-effort 不阻断）：{err}"));
+    // PL028 启动清扫：先删 owner 不存在的孤儿块，再按三域前缀清无引用图片夹。
+    // 失败 best-effort 只落日志——残留文件代价小于阻断启动。
+    match storage.sweep_orphan_blocks() {
+        Ok(0) => {}
+        Ok(count) => crate::diag::warn_diag(&format!("启动清理 owner 孤儿块：{count} 行")),
+        Err(err) => crate::diag::warn_diag(&format!("启动 owner 孤儿块清理失败：{err}")),
     }
-    // FIX016.22：气泡图片同样清理无引用文件夹（删除失败/崩溃残留自愈）。
-    if let Err(err) = storage.sweep_orphan_bubble_images(&images) {
-        crate::diag::warn_diag(&format!("启动气泡图清扫失败（best-effort 不阻断）：{err}"));
+    for owner in [
+        block::BlockOwner::Note,
+        block::BlockOwner::Bubble,
+        block::BlockOwner::Board,
+    ] {
+        if let Err(err) = storage.sweep_orphan_images(owner, &images) {
+            crate::diag::warn_diag(&format!(
+                "启动块图清扫失败（{}，best-effort 不阻断）：{err}",
+                owner.as_str()
+            ));
+        }
     }
     // 运行时设置（PL014.2）：config.json 缺失回默认（白名单③）；损坏 JSON 严格报错；
     // 载入规范化（上限钳制 + 热键回默认）收敛在 settings::load 单点（FIX004.17）
@@ -303,25 +307,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::todo::todo_list,
             commands::todo::todo_archive_list,
             commands::todo::todo_reorder,
-            commands::todo::note_blocks_list,
-            commands::todo::note_blocks_save,
-            commands::todo::note_blocks_purge_deleted,
-            commands::todo::note_paste_image,
-            commands::todo::note_reorder,
-            commands::todo::note_open_image,
-            commands::todo::note_copy_selection,
-            commands::todo::note_paste_html,
-            commands::todo::note_fetch_pending_images,
+            commands::blocks::blocks_list,
+            commands::blocks::blocks_save,
+            commands::blocks::blocks_purge_deleted,
+            commands::blocks::blocks_paste_image,
+            commands::blocks::blocks_reorder,
+            commands::blocks::blocks_open_image,
+            commands::blocks::blocks_copy_selection,
+            commands::blocks::blocks_paste_html,
+            commands::blocks::blocks_fetch_pending_images,
             commands::bubble::bubble_capture,
             commands::bubble::bubble_list,
-            commands::bubble::bubble_get_image_path,
-            commands::bubble::bubble_open_image,
             commands::bubble::bubble_copy,
             commands::bubble::bubble_remove,
             commands::bubble::bubble_clear,
             commands::bubble::bubble_reorder,
-            commands::whiteboard::whiteboard_load,
-            commands::whiteboard::whiteboard_save,
             commands::settings::settings_get_max_bubbles,
             commands::settings::settings_get_bubble_max_limit,
             commands::settings::settings_set_max_bubbles,

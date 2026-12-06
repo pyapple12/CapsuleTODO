@@ -72,8 +72,8 @@ const PENDING_MID_BLOCKS: NoteBlock[] = [
 /** 安装读取/保存 mock；保存按入参回填 id，模拟 Rust 侧。 */
 function mockNoteInvoke(blocks: NoteBlock[]): void {
   invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "note_blocks_list") return blocks;
-    if (cmd === "note_blocks_save") {
+    if (cmd === "blocks_list") return blocks;
+    if (cmd === "blocks_save") {
       const input = (args?.blocks ?? []) as NoteBlock[];
       return input.map((block, index) => ({
         ...block,
@@ -95,17 +95,17 @@ async function openDetail(wrapper: VueWrapper, blocks: NoteBlock[]): Promise<voi
   await flushPromises();
 }
 
-/** 取最近一次 note_blocks_save 的块载荷（FIX021 用例共用）。 */
+/** 取最近一次 blocks_save 的块载荷（FIX021 用例共用）。 */
 function lastSavedBlocks(): NoteBlock[] {
   const saves = invokeMock.mock.calls
-    .filter(([cmd]) => cmd === "note_blocks_save")
+    .filter(([cmd]) => cmd === "blocks_save")
     .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
   return saves[saves.length - 1] ?? [];
 }
 
-/** note_blocks_save 调用次数（FIX021 用例共用）。 */
+/** blocks_save 调用次数（FIX021 用例共用）。 */
 function saveCallCount(): number {
-  return invokeMock.mock.calls.filter(([cmd]) => cmd === "note_blocks_save").length;
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === "blocks_save").length;
 }
 
 describe("DetailOverlay 组件级交互（FIX014.35）", () => {
@@ -223,8 +223,8 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     await openDetail(wrapper, TEXT_BLOCKS);
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_paste_html") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_paste_html") {
         return { outcome: { status: "no_image" }, pending: [] };
       }
       return undefined;
@@ -241,7 +241,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     textarea.element.dispatchEvent(paste);
     await flushPromises();
 
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "note_paste_html")).toBe(true);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "blocks_paste_html")).toBe(true);
   });
 
   it("占位起点粘贴单行文本不拆占位（FIX020.1）", async () => {
@@ -401,6 +401,8 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     expect(wrapper.emitted("changed")).toHaveLength(1);
     expect(saveCallCount()).toBe(1);
     expect(lastSavedBlocks()[0].text).toBe("abcd");
+    const saveCall = invokeMock.mock.calls.find(([cmd]) => cmd === "blocks_save");
+    expect(saveCall?.[1]).toMatchObject({ ownerKind: "note", ownerId: TODO.id });
   });
 
   it("防抖保存只广播一次、关板不重复（FIX021.1）", async () => {
@@ -429,12 +431,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     await openDetail(wrapper, TEXT_BLOCKS);
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_image") return { status: "no_image" };
+      if (cmd === "blocks_paste_image") return { status: "no_image" };
       return undefined;
     });
 
@@ -453,7 +455,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     expect(values).toEqual(["abc", "def"]);
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saved[saved.length - 1].map((block) => block.text)).toEqual(["abc", "def"]);
   });
@@ -465,12 +467,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     await openDetail(wrapper, TEXT_BLOCKS);
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_html") {
+      if (cmd === "blocks_paste_html") {
         return { outcome: { status: "no_image" }, pending: [] };
       }
       return undefined;
@@ -488,13 +490,13 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     textarea.element.dispatchEvent(paste);
     await flushPromises();
 
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "note_paste_html")).toBe(true);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "blocks_paste_html")).toBe(true);
     const values = wrapper
       .findAll<HTMLTextAreaElement>("textarea.note-block-text")
       .map((el) => el.element.value);
     expect(values).toEqual(["abc", "def"]);
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saved[saved.length - 1].map((block) => block.text)).toEqual(["abc", "def"]);
   });
@@ -506,8 +508,8 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     await openDetail(wrapper, TEXT_BLOCKS);
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_paste_html") return { outcome: { status: "no_image" }, pending: [] };
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_paste_html") return { outcome: { status: "no_image" }, pending: [] };
       return undefined;
     });
 
@@ -524,7 +526,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     textarea.element.dispatchEvent(paste);
     await flushPromises();
 
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "note_paste_html")).toBe(false);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "blocks_paste_html")).toBe(false);
     const first = wrapper.find<HTMLTextAreaElement>("textarea.note-block-text");
     expect(first.element.value.startsWith("x")).toBe(true);
   });
@@ -536,12 +538,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     await openDetail(wrapper, TEXT_BLOCKS);
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_html") {
+      if (cmd === "blocks_paste_html") {
         return { outcome: { status: "no_image" }, pending: [] };
       }
       return undefined;
@@ -559,13 +561,13 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     textarea.element.dispatchEvent(paste);
     await flushPromises();
 
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "note_paste_html")).toBe(false);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "blocks_paste_html")).toBe(false);
     const values = wrapper
       .findAll<HTMLTextAreaElement>("textarea.note-block-text")
       .map((el) => el.element.value);
     expect(values).toEqual(["abc", "def"]);
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saved[saved.length - 1].map((block) => block.text)).toEqual(["abc", "def"]);
   });
@@ -600,7 +602,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await vi.advanceTimersByTimeAsync(300);
     await flushPromises();
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     const last = saved[saved.length - 1];
     expect(last.map((block) => block.text)).toEqual(["a", "babc", "def"]);
@@ -659,7 +661,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     const deleted = saved[saved.length - 1];
     expect(deleted).toEqual([expect.objectContaining({ id: 0, kind: "Text", text: "" })]);
@@ -677,7 +679,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const afterUndoSaved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     const afterUndo = afterUndoSaved[afterUndoSaved.length - 1];
     expect(afterUndo).toEqual(
@@ -745,7 +747,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     expect(document.activeElement).toBe(textareas[0].element);
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     const last = saved[saved.length - 1] ?? [];
     expect(last.some((block) => block.kind === "Text")).toBe(true);
@@ -771,7 +773,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
 
     texts[1].element.setSelectionRange(0, 1);
     const copyCalls = () =>
-      invokeMock.mock.calls.filter(([cmd]) => cmd === "note_copy_selection").length;
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "blocks_copy_selection").length;
     const before = copyCalls();
     window.dispatchEvent(
       new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true }),
@@ -809,7 +811,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     const last = saved[saved.length - 1] ?? [];
     expect(last.some((block) => block.kind === "Image")).toBe(false);
@@ -822,7 +824,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await openDetail(wrapper, TEXT_BLOCKS);
     await wrapper.setProps({ todo: null, bubble: null, anchor: null });
     await flushPromises();
-    const listCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === "note_blocks_list").length;
+    const listCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === "blocks_list").length;
     // 收起后内容节点仍在（只是 .open 摘除）；保留一个可观测的原生选区，
     // 若误删 `if (!isOpen) return` 守卫，onGlobalDown 的 clearSelAll 会把选区收掉。
     const textarea = wrapper.find<HTMLTextAreaElement>("textarea.note-block-text");
@@ -835,9 +837,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     expect(wrapper.find(".detail-overlay").classes()).not.toContain("open");
     expect(el.selectionStart).toBe(1);
     expect(el.selectionEnd).toBe(2);
-    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "note_blocks_list").length).toBe(
-      listCalls,
-    );
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "blocks_list").length).toBe(listCalls);
   });
 
   it("打开仅图块历史数据时自动补空文本块（FIX019.6）", async () => {
@@ -848,7 +848,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saves = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saves).toHaveLength(1);
     expect(saves[0].map((block) => block.kind)).toEqual(["Image", "Text"]);
@@ -1026,7 +1026,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     let resolveFirst: (() => void) | undefined;
     let saveCalls = 0;
     invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd !== "note_blocks_save") return undefined;
+      if (cmd !== "blocks_save") return undefined;
       saveCalls += 1;
       const input = (args?.blocks ?? []) as NoteBlock[];
       const response = input.map((block, index) => ({
@@ -1054,7 +1054,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saves = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saves.length).toBeGreaterThanOrEqual(2);
     expect(saves[saves.length - 1][0]?.text).toBe("abcY");
@@ -1072,8 +1072,8 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     vi.useFakeTimers();
     let saveCalls = 0;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return pending;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return pending;
+      if (cmd === "blocks_save") {
         saveCalls += 1;
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block) =>
@@ -1095,7 +1095,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     expect(wrapper.findAll(".note-block-image")).toHaveLength(1);
     expect(wrapper.find<HTMLTextAreaElement>("textarea.note-block-text").element.value).toBe("尾2");
     const saves = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saves).toHaveLength(1);
   });
@@ -1113,8 +1113,8 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     let saveCalls = 0;
     let resolveFirst: (() => void) | undefined;
     invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return Promise.resolve(pending);
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return Promise.resolve(pending);
+      if (cmd === "blocks_save") {
         saveCalls += 1;
         const input = (args?.blocks ?? []) as NoteBlock[];
         if (saveCalls === 1) {
@@ -1159,8 +1159,8 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     vi.useFakeTimers();
     let saveCalls = 0;
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         saveCalls += 1;
         return [];
       }
@@ -1208,7 +1208,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     // 5s 兜底清窗口并排保存；再给 300ms 防抖一拍。
     await vi.advanceTimersByTimeAsync(5300);
     await flushPromises();
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "note_blocks_save")).toBe(true);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "blocks_save")).toBe(true);
   });
 
   it("卸载清理 IME 兜底定时器（FIX018.10）", async () => {
@@ -1258,7 +1258,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     let resolveFirst: (() => void) | undefined;
     let saveCalls = 0;
     invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd !== "note_blocks_save") return undefined;
+      if (cmd !== "blocks_save") return undefined;
       saveCalls += 1;
       const input = (args?.blocks ?? []) as NoteBlock[];
       const response = input.map((block, index) => ({
@@ -1290,7 +1290,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saves = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saves.length).toBeGreaterThanOrEqual(2);
     const lastIds = saves[saves.length - 1].map((block) => block.id);
@@ -1360,8 +1360,10 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     expect(cutEvent.defaultPrevented).toBe(true);
-    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "note_copy_selection");
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "blocks_copy_selection");
     expect(copyCall?.[1]).toEqual({
+      ownerKind: "note",
+      ownerId: TODO.id,
       blocks: [
         { kind: "Text", text: "abc", block_id: 11 },
         { kind: "Text", text: "def", block_id: 12 },
@@ -1417,7 +1419,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
       resolveCopy = resolve;
     });
     invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "note_copy_selection") return pendingCopy;
+      if (cmd === "blocks_copy_selection") return pendingCopy;
       return undefined;
     });
 
@@ -1433,7 +1435,9 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     );
     await flushPromises();
 
-    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "note_copy_selection")).toHaveLength(1);
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "blocks_copy_selection")).toHaveLength(
+      1,
+    );
     resolveCopy(undefined);
     await flushPromises();
     await flushPromises();
@@ -1455,9 +1459,9 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
       resolveCopy = resolve;
     });
     invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_copy_selection") return pendingCopy;
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_copy_selection") return pendingCopy;
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 100 + index }));
       }
@@ -1503,8 +1507,10 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
     await flushPromises();
 
-    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "note_copy_selection");
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "blocks_copy_selection");
     expect(copyCall?.[1]).toEqual({
+      ownerKind: "note",
+      ownerId: TODO.id,
       blocks: [
         { kind: "Text", text: "前", block_id: 21 },
         { kind: "Image", text: "", block_id: 22 },
@@ -1585,8 +1591,10 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
     await flushPromises();
 
-    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "note_copy_selection");
+    const copyCall = invokeMock.mock.calls.find(([cmd]) => cmd === "blocks_copy_selection");
     expect(copyCall?.[1]).toEqual({
+      ownerKind: "note",
+      ownerId: TODO.id,
       blocks: [{ kind: "Image", text: "", block_id: 22 }],
     });
     expect(wrapper.findAll(".note-block-image")).toHaveLength(0);
@@ -1605,7 +1613,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await openDetail(wrapper, TEXT_BLOCKS);
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "note_copy_selection") throw new Error("clipboard unavailable");
+      if (cmd === "blocks_copy_selection") throw new Error("clipboard unavailable");
       return undefined;
     });
 
@@ -1645,7 +1653,9 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     expect(event.defaultPrevented).toBe(false);
-    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "note_copy_selection")).toHaveLength(0);
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "blocks_copy_selection")).toHaveLength(
+      0,
+    );
   });
 
   it("删除图块后 Ctrl+Z 恢复同一图块，且不提前收场", async () => {
@@ -1715,12 +1725,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
-      .map(([, args]) => args as { todoId: number; blocks: NoteBlock[] });
+      .filter(([cmd]) => cmd === "blocks_save")
+      .map(([, args]) => args as { ownerKind: "note"; ownerId: number; blocks: NoteBlock[] });
     expect(
       saved.some(
-        ({ todoId, blocks }) =>
-          todoId === TODO.id && blocks.length === 2 && blocks.every((b) => b.kind === "Text"),
+        ({ ownerId, blocks }) =>
+          ownerId === TODO.id && blocks.length === 2 && blocks.every((b) => b.kind === "Text"),
       ),
     ).toBe(true);
   });
@@ -1746,12 +1756,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
         }) as unknown as Animation,
     );
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") {
-        return args?.todoId === TODO2.id
+      if (cmd === "blocks_list") {
+        return args?.ownerId === TODO2.id
           ? [{ id: 31, kind: "Text", text: "新条目", image_path: null }]
           : IMAGE_BLOCKS;
       }
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
@@ -1766,12 +1776,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
-      .map(([, args]) => args as { todoId: number; blocks: NoteBlock[] });
+      .filter(([cmd]) => cmd === "blocks_save")
+      .map(([, args]) => args as { ownerKind: "note"; ownerId: number; blocks: NoteBlock[] });
     expect(
       saved.some(
-        ({ todoId, blocks }) =>
-          todoId === TODO.id && blocks.length === 2 && blocks.every((b) => b.kind === "Text"),
+        ({ ownerId, blocks }) =>
+          ownerId === TODO.id && blocks.length === 2 && blocks.every((b) => b.kind === "Text"),
       ),
     ).toBe(true);
   });
@@ -1788,13 +1798,13 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     let saveCalls = 0;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         saveCalls += 1;
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_image") {
+      if (cmd === "blocks_paste_image") {
         await pasteGate;
         return { status: "image", blocks: TEXT_BLOCKS };
       }
@@ -1827,12 +1837,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
       releasePaste = resolve;
     });
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_image") {
+      if (cmd === "blocks_paste_image") {
         await pasteGate;
         return { status: "no_image" };
       }
@@ -1868,12 +1878,12 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await openDetail(wrapper, TEXT_BLOCKS);
     vi.useFakeTimers();
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") return TEXT_BLOCKS;
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_list") return TEXT_BLOCKS;
+      if (cmd === "blocks_save") {
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_image") throw new Error("模拟图片粘贴失败");
+      if (cmd === "blocks_paste_image") throw new Error("模拟图片粘贴失败");
       return undefined;
     });
 
@@ -1890,7 +1900,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saved = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
+      .filter(([cmd]) => cmd === "blocks_save")
       .map(([, args]) => (args as { blocks: NoteBlock[] }).blocks);
     expect(saved.length).toBeGreaterThan(0);
     const last = saved[saved.length - 1].map((block) => block.text);
@@ -1910,18 +1920,18 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     });
     let saveCount = 0;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "note_blocks_list") {
-        return args?.todoId === TODO2.id
+      if (cmd === "blocks_list") {
+        return args?.ownerId === TODO2.id
           ? [{ id: 31, kind: "Text", text: "新条目", image_path: null }]
           : TEXT_BLOCKS;
       }
-      if (cmd === "note_blocks_save") {
+      if (cmd === "blocks_save") {
         saveCount += 1;
         if (saveCount === 1) await saveGate;
         const input = (args?.blocks ?? []) as NoteBlock[];
         return input.map((block, index) => ({ ...block, id: block.id || 200 + index }));
       }
-      if (cmd === "note_paste_html") {
+      if (cmd === "blocks_paste_html") {
         return { outcome: { status: "no_image" }, pending: [] };
       }
       return undefined;
@@ -1947,15 +1957,15 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
 
     const saveCalls = invokeMock.mock.calls
-      .filter(([cmd]) => cmd === "note_blocks_save")
-      .map(([, args]) => args as { todoId: number; blocks: NoteBlock[] });
+      .filter(([cmd]) => cmd === "blocks_save")
+      .map(([, args]) => args as { ownerKind: "note"; ownerId: number; blocks: NoteBlock[] });
     expect(saveCalls.length).toBeGreaterThan(0);
-    expect(saveCalls.every((args) => args.todoId === TODO.id)).toBe(true);
+    expect(saveCalls.every((args) => args.ownerId === TODO.id)).toBe(true);
     expect(saveCalls[saveCalls.length - 1].blocks.map((block) => block.text)).toEqual([
       "abc",
       "def",
     ]);
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "note_paste_html")).toBe(false);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "blocks_paste_html")).toBe(false);
   });
 
   it("图片路径已返回、解码仍挂起时关板，第二道代际守卫仍拦截", async () => {
@@ -1973,9 +1983,18 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
       },
     );
     invokeMock.mockImplementation((cmd: string) =>
-      cmd === "bubble_get_image_path" ? Promise.resolve("asset://localhost/a.png") : undefined,
+      cmd === "blocks_list"
+        ? Promise.resolve([
+            { id: 81, kind: "Image", text: "", image_path: "asset://localhost/a.png" },
+          ])
+        : undefined,
     );
-    const bubble: BubbleItem = { id: 8, text: "🖼️ 图片", kind: "Image" };
+    const bubble: BubbleItem = {
+      id: 8,
+      text: "🖼️ 图片",
+      kind: "Image",
+      has_image: true,
+    };
     wrapper = mount(DetailOverlay, {
       props: { todo: null, bubble: null, anchor: null },
     });
@@ -1993,16 +2012,21 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
 
   it("图片气泡解码中关板，晚到结果不得重新开板", async () => {
     // FIX015.33：切页/关板后旧异步 get/decode 必须失效。
-    let releasePath!: (path: string) => void;
+    let releasePath!: (blocks: NoteBlock[]) => void;
     invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "bubble_get_image_path") {
-        return new Promise<string>((resolve) => {
+      if (cmd === "blocks_list") {
+        return new Promise<NoteBlock[]>((resolve) => {
           releasePath = resolve;
         });
       }
       return undefined;
     });
-    const bubble: BubbleItem = { id: 7, text: "🖼️ 图片", kind: "Image" };
+    const bubble: BubbleItem = {
+      id: 7,
+      text: "🖼️ 图片",
+      kind: "Image",
+      has_image: true,
+    };
     wrapper = mount(DetailOverlay, {
       props: { todo: null, bubble: null, anchor: null },
     });
@@ -2011,7 +2035,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
     await wrapper.setProps({ todo: null, bubble: null, anchor: null });
     await flushPromises();
-    releasePath("C:/tmp/mock.png");
+    releasePath([{ id: 71, kind: "Image", text: "", image_path: "C:/tmp/mock.png" }]);
     await flushPromises();
 
     expect(wrapper.find(".detail-overlay").classes()).not.toContain("open");

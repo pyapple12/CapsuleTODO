@@ -1,7 +1,7 @@
 # CapsuleTODO — 项目计划书
 
 > 玻璃质感的桌面 Todo 看板：固定在桌面、以玻璃为基底，只呈现 Todo 清单供用户勾选。Tauri 2 + Rust，技术栈沿 CapsulePulse。
-> 文档状态：2026-11-27 按 V0.2.3 现状回写（一期 / 二期已收口；三期 AI 暂缓仅记录；PL028 与多语言化见 `z.plan.md` §二）。
+> 文档状态：2026-12-07 按 V0.2.5 现状回写（一期 / 二期已收口；PL028 气泡与白板块模型已完成并随 v0.2.5 发布；三期 AI 暂缓仅记录；多语言化见 `z.plan.md` §二）。
 
 ## 1. 项目概述
 
@@ -12,7 +12,7 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 - **玻璃基底**：沿系列玻璃材质（常态透明、板开且聚焦时按需真磨砂），深浅色自适应
 - **分期演进**：一期清单闭环、二期临时剪贴板（气泡 + 白板）均已收口；三期 AI 规范内容暂缓、仅记录待细化
 
-系列定位：CapsuleRetro（包装游戏）→ CapsulePlan（落定计划）→ CapsulePulse（记录时间）→ **CapsuleTODO（桌面清单）**。
+系列定位：同作者当前三个桌面项目——CapsulePulse（记录时间）、**CapsuleTODO（桌面清单）**、AccelWorld（天穹时钟）。
 
 ### 项目目标（除产品外）
 
@@ -24,15 +24,15 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 ### 2.1 Todo 数据模型与勾选状态（定案）
 
 - `TodoItem { id, text, done, created_at, done_at, has_note }`：文本非空且后端 ≤24 字符（UI 输入上限 12，越界严格拒绝）；操作 = 添加 / 勾选 / 删除 / 改名 / 详情图文笔记
-- 详情 = 有序块序列（一段一行一块 + 图块混排，`note_blocks`）：文本块禁换行、至少保留一个文本块、单条 ≤10,000 字符 / 100 块；图块支持粘贴、拖拽调序、软删除撤销与引用计数落盘
+- 详情 = 有序块序列（一段一行一块 + 图块混排，`blocks(owner_kind, owner_id, …)`）：文本块禁换行、至少保留一个文本块、单条 ≤10,000 字符 / 100 块；图块支持粘贴、拖拽调序、软删除撤销与引用计数落盘；气泡与白板共用同一套块模型（气泡捕获切块、详情只读；白板可编辑）
 - 勾选后：条目进入归档板（删除线变淡，按完成时间排序）；归档条目保留 7 天后自动删除（PATCH001，不可恢复）；排序 = 未完成在前按 `sort_order`（拖拽可调）
 - 删除：条目删除钮二态确认（点两次）后删除；归档自动回收不做二次确认
 
 ### 2.2 存储（定案）
 
-- rusqlite（SQLite bundled）落 `data/todo.db`（双落址：dev=项目根、release=exe 同级）；四表 `todos` / `bubbles` / `whiteboard` / `note_blocks`；`todos` 含 created_at/done_at/sort_order，`note_blocks` 为详情块（kind=text/image、sort_order、source_url 远端占位、deleted_at 软删除、image_hash/image_file）
-- 图片载荷落 `data/images/`（气泡 `bubble_*`、截图 `snap_*`、详情图块 `note_*` 子文件夹）：库内只存相对路径，同内容按 hash 复用，引用归零才删文件，启动 / 关板清扫孤儿
-- **操作即落库，单一事实源 = db**，重启恢复；首启无文件 = 建表正常态，库损坏 / SQL 错误严格报错启动失败（不进容错白名单）；详情写路径有防抖 + 关板 flush + 600ms 兜底
+- rusqlite（SQLite bundled）落 `data/todo.db`（双落址：dev=项目根、release=exe 同级）；三表 `todos` / `bubbles`（列表壳：id/sort_order）/ `blocks`（多态块：owner_kind=note/bubble/board、owner_id、kind=text/image、sort_order、source_url 远端占位、deleted_at 软删除、image_hash/image_file/image_origin）
+- 图片载荷落 `data/images/`（气泡 `bubble_*`、截图 `snap_*`、详情图块 `note_*`、白板 `board_*` 子文件夹）：库内只存相对路径，同内容按 hash 复用，引用归零才删文件，启动 / 关板清扫孤儿；旧库首次启动自动备份 `todo.db.bak-*` 后迁移
+- **操作即落库，单一事实源 = db**，重启恢复；首启无文件 = 建表正常态，库损坏 / SQL 错误严格报错启动失败（不进容错白名单）；详情 / 白板写路径有防抖 + 关板 / 切页 flush
 
 ### 2.3 窗口与常驻（定案）
 
@@ -133,17 +133,17 @@ CapsuleTODO/
 - [x] PL005 白板（单块文本草稿区 / 防抖自动保存；关窗 flush 修订为防抖兜底）（2026-09-17 收口）
 - [x] PL006 二期收口（验收清单 / 版本推进 0.1.1 / A002 审计修复 / 状态回写）（2026-09-17 收口）
 - 定案要点（立项期）：气泡仅手动捕获剪贴板（零自动监听）；点击气泡复制回；满 5 固定常量软提醒；清空二态确认；白板纯文本 10,000 字符上限；无全局热键（远期可加）；唯一新依赖 tauri-plugin-clipboard-manager
-- **后续演进（以现行实现为准）**：全局热键 PL015 已落地（默认 Ctrl+Alt+C，可设置）；气泡上限改为 1–20 可调（默认 5）；图片气泡 PL024 / PL025、详情图文块 PL027 已完成；气泡详情与白板的块模型推广（PL028）待定案
+- **后续演进（以现行实现为准）**：全局热键 PL015 已落地（默认 Ctrl+Alt+C，可设置）；气泡上限改为 1–20 可调（默认 5）；图片气泡 PL024 / PL025、详情图文块 PL027 已完成；气泡详情与白板的块模型推广（PL028）已完成（V0.2.5）
 
 （任务条目见 x.progress.md，方案见 z.plan.md 附录 PL004–PL006 与 A002；提交 V0.1.1.1 随二期收口统一执行）
 
 ### 三期 — AI 规范（仅记录，暂缓不细化）
 
-- 接入 AI，规范 Todo 与临时内容（V0.2.3 周期内未推进，保持记录）
+- 接入 AI，规范 Todo 与临时内容（至 V0.2.5 仍未推进，保持记录）
 
 ## 7. 时间预估
 
-**历史预估（一期已于 2026-09-17 收口）**：全职约 3–5 天（PL001 1–2 天 / PL002 0.5–1 天 / PL003 1–2 天，含 live 目验往返）；兼职（每天 2–3 小时）约 1.5–2.5 周。工程栈与玻璃配方沿系列成熟定案，无探索期。实际迭代已远超立项预估（后续 PL008–PL028 与 18 轮审计均在计划外）。
+**历史预估（一期已于 2026-09-17 收口）**：全职约 3–5 天（PL001 1–2 天 / PL002 0.5–1 天 / PL003 1–2 天，含 live 目验往返）；兼职（每天 2–3 小时）约 1.5–2.5 周。工程栈与玻璃配方沿系列成熟定案，无探索期。实际迭代已远超立项预估（后续 PL008–PL028 与 19 轮审计均在计划外）。
 
 ## 8. 风险与对策
 
@@ -158,9 +158,8 @@ CapsuleTODO/
 
 | 项目            | 职责           | 技术                      |
 | --------------- | -------------- | ------------------------- |
-| CapsuleRetro    | DOS 游戏包装   | Tauri + Rust + DOSBox     |
-| CapsulePlan     | 计划落定 agent | Pi 扩展 + TypeScript      |
 | CapsulePulse    | 工作时间看板   | Tauri + Rust + SQLite     |
 | **CapsuleTODO** | 桌面 Todo 看板 | **Tauri + Rust + SQLite** |
+| AccelWorld      | 天穹时钟       | Rust + egui               |
 
 CapsuleTODO 沿用 CapsulePulse 的工程骨架、玻璃材质配方与工作流规范（AGENTS/skills 同源），业务域从计时换为清单。

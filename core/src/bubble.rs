@@ -1,22 +1,17 @@
-//! 气泡纯逻辑：DTO 与捕获文本校验（禁 import tauri，业务纯逻辑约束）。
-//! 单一事实源 = db：气泡存取由 storage.rs 承载，本模块只剩契约与校验；
+//! 气泡纯逻辑：DTO 与图片占位文案（禁 import tauri，业务纯逻辑约束）。
+//! 单一事实源 = db：气泡存取由 storage.rs 承载，本模块只剩契约与派生素材；
 //! 满额提醒显隐由前端本地阈值裁决（FIX004.23：Rust 侧 should_remind/remind 死值已删）。
+//! PL028 起气泡内容为 `blocks(owner_kind='bubble')` 块序列，列表预览 = 首块派生。
 
 use serde::Serialize;
 use thiserror::Error;
 
-/// 气泡文本长度上限（按字符数；A002-P2-2 定案——气泡 = 短片段语义，防超长剪贴板无界入库，可调）
-pub const MAX_BUBBLE_TEXT_LEN: usize = 2_000;
-
-/// 气泡业务错误：捕获文本非法
+/// 气泡业务错误：捕获内容非法
 #[derive(Debug, Error)]
 pub enum BubbleError {
-    /// 文本 trim 后为空（空剪贴板已在上游拦截，此为兜底校验）
+    /// 捕获内容为空（空剪贴板已在上游拦截，此为兜底校验）
     #[error("气泡内容为空")]
     EmptyText,
-    /// 文本超出 MAX_BUBBLE_TEXT_LEN 上限
-    #[error("气泡内容过长（上限 {MAX_BUBBLE_TEXT_LEN} 字符）")]
-    TooLong,
     /// 图片格式暂不支持（格式嗅探不认——PL025 起由 clipboard_image::prepare_captured_image 判定）
     #[error("图片格式暂不支持")]
     UnsupportedFormat,
@@ -37,10 +32,12 @@ pub enum BubbleKind {
 pub struct BubbleItem {
     /// 条目唯一标识（库内自增主键，创建序；展示 = sort_order 拖拽序，新捕获排头插入）
     pub id: i64,
-    /// 气泡文本（捕获的剪贴板内容，入库前已 trim；图片气泡 = 自动占位文案）
+    /// 列表预览：首块文本；首块为图 → 占位文案（截图 `🖼️ 截图 <stamp>` / 文件 `🖼️ 图片 <原名>`）
     pub text: String,
-    /// 气泡类型（列表载荷只带标记不带图——图片由 `bubble_get_image_path` 按需取落地路径，PL024/PL025）
+    /// 气泡类型（首块类型；列表载荷只带标记不带图，图片由块视图按需取落地路径）
     pub kind: BubbleKind,
+    /// 是否含任意图块（列表红点角标依据，PL028）
+    pub has_image: bool,
 }
 
 /// 气泡页快照 DTO：列表（满额提醒显隐由前端本地阈值裁决，FIX004.23 删 Rust 侧死值）
@@ -50,60 +47,41 @@ pub struct BubbleSnapshot {
     pub items: Vec<BubbleItem>,
 }
 
-/// 捕获文本校验：trim 后非空且长度（trim 后按字符计，FIX008.8 对齐 todo
-/// validate_text 口径——入库形态即 trim 后文本，按原文计数会把"原文贴上限
-/// 且带首尾空白"的合规内容误拒）不超过 MAX_BUBBLE_TEXT_LEN
-pub fn validate_bubble_text(text: &str) -> Result<(), BubbleError> {
-    if text.trim().is_empty() {
-        return Err(BubbleError::EmptyText);
+/// 图片气泡占位文案（PL028 派生：不落库，按 image_origin + 落盘路径现算）。
+/// `origin = "file"` → `🖼️ 图片 <原名>`；`"screenshot"` → `🖼️ 截图 <stamp>`
+/// （stamp 从 `bubble_{stamp}_{n}` 文件夹名解析）；其余（paste / NULL）→ `🖼️ 图片`。
+pub fn image_placeholder(origin: Option<&str>, image_file: Option<&str>) -> String {
+    match origin {
+        Some("file") => match image_file
+            .and_then(|rel| rel.rsplit_once('/').map(|(_, name)| name))
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => format!("🖼️ 图片 {name}"),
+            None => "🖼️ 图片".to_string(),
+        },
+        Some("screenshot") => match screenshot_stamp(image_file) {
+            Some(stamp) => format!("🖼️ 截图 {stamp}"),
+            None => "🖼️ 截图".to_string(),
+        },
+        _ => "🖼️ 图片".to_string(),
     }
-    if text.trim().chars().count() > MAX_BUBBLE_TEXT_LEN {
-        return Err(BubbleError::TooLong);
+}
+
+/// 从 `bubble_{stamp}_{n}/…` 解析截图时间戳（仅 12 位数字；解析失败返回 None）
+fn screenshot_stamp(image_file: Option<&str>) -> Option<&str> {
+    let folder = image_file?.split('/').next()?;
+    let rest = folder.strip_prefix("bubble_")?;
+    let (stamp, seq) = rest.rsplit_once('_')?;
+    if stamp.len() == 12 && stamp.chars().all(|c| c.is_ascii_digit()) && !seq.is_empty() {
+        Some(stamp)
+    } else {
+        None
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn blank_bubble_text_rejected() {
-        assert!(matches!(
-            validate_bubble_text(""),
-            Err(BubbleError::EmptyText)
-        ));
-        assert!(matches!(
-            validate_bubble_text("   "),
-            Err(BubbleError::EmptyText)
-        ));
-    }
-
-    #[test]
-    fn normal_bubble_text_accepted() {
-        assert!(validate_bubble_text("  复制的一段内容  ").is_ok());
-    }
-
-    #[test]
-    fn overlong_bubble_text_rejected_and_limit_accepted() {
-        // A002-P2-2：气泡无长度上限缺陷的锁定断言（超长剪贴板全量入库 → db 无界膨胀）
-        assert!(matches!(
-            validate_bubble_text(&"长".repeat(MAX_BUBBLE_TEXT_LEN + 1)),
-            Err(BubbleError::TooLong)
-        ));
-        assert!(validate_bubble_text(&"字".repeat(MAX_BUBBLE_TEXT_LEN)).is_ok());
-    }
-
-    #[test]
-    fn length_counted_after_trim() {
-        // FIX008.8 口径锁定：计数对 trim 后文本——原文贴上限带空白不误拒，
-        // trim 后真超限仍拒（与入库形态一致，文档"trim 后"措辞即此语义）
-        assert!(validate_bubble_text(&format!(" {} ", "字".repeat(MAX_BUBBLE_TEXT_LEN))).is_ok());
-        assert!(matches!(
-            validate_bubble_text(&format!(" {} ", "长".repeat(MAX_BUBBLE_TEXT_LEN + 1))),
-            Err(BubbleError::TooLong)
-        ));
-    }
 
     // —— PL024.1 类型契约（图片校验 PL025 起移入 clipboard_image::prepare_captured_image）——
 
@@ -121,13 +99,51 @@ mod tests {
     }
 
     #[test]
-    fn bubble_item_serializes_kind_field() {
+    fn bubble_item_serializes_kind_and_has_image_fields() {
         let item = BubbleItem {
             id: 1,
             text: "占位".into(),
-            kind: BubbleKind::Text,
+            kind: BubbleKind::Image,
+            has_image: true,
         };
         let json = serde_json::to_string(&item).expect("序列化必须成功");
-        assert!(json.contains("\"kind\":\"Text\""), "kind 键名漂移防线");
+        assert!(json.contains("\"kind\":\"Image\""), "kind 键名漂移防线");
+        assert!(
+            json.contains("\"has_image\":true"),
+            "has_image 键名漂移防线"
+        );
+    }
+
+    // —— PL028 首块图占位文案（纯函数：不落库，按 origin + 路径派生） ——
+
+    #[test]
+    fn image_placeholder_matches_origin() {
+        assert_eq!(
+            image_placeholder(
+                Some("screenshot"),
+                Some("bubble_261009143205_1/snap_261009143205_1.png")
+            ),
+            "🖼️ 截图 261009143205"
+        );
+        assert_eq!(
+            image_placeholder(Some("file"), Some("bubble_261009143207_1/示例.png")),
+            "🖼️ 图片 示例.png"
+        );
+        assert_eq!(
+            image_placeholder(Some("paste"), Some("bubble_261009143208_1/pasted.png")),
+            "🖼️ 图片"
+        );
+        assert_eq!(image_placeholder(None, None), "🖼️ 图片");
+    }
+
+    #[test]
+    fn image_placeholder_degrades_on_bad_folder() {
+        // 文件夹名解析不出 12 位时间戳 → 不留伪造时间
+        assert_eq!(
+            image_placeholder(Some("screenshot"), Some("bubble_bad_1/a.png")),
+            "🖼️ 截图"
+        );
+        assert_eq!(image_placeholder(Some("file"), Some("a.png")), "🖼️ 图片");
+        assert_eq!(image_placeholder(Some("screenshot"), None), "🖼️ 截图");
     }
 }

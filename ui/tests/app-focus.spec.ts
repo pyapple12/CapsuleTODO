@@ -56,7 +56,7 @@ describe("App 拖拽期聚焦态（FIX015.34）", () => {
     invokeMock.mockImplementation(async (cmd: string): Promise<unknown> => {
       if (cmd === "todo_list" || cmd === "todo_archive_list") return [];
       if (cmd === "bubble_list") return { items: [] };
-      if (cmd === "whiteboard_load") return "";
+      if (cmd === "blocks_list") return [];
       if (cmd === "settings_get_max_bubbles" || cmd === "settings_get_bubble_max_limit") {
         return 5;
       }

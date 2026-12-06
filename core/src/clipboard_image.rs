@@ -14,6 +14,9 @@ pub const MAX_SOURCE_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// FIX017.5：PNG/CF_DIB 分支的原始/编码字节上限（对齐文件来源上限，防无界写盘）。
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
+/// CF_HTML 剪贴板载荷上限（2MB 正文 + 64KB 头部余量；超限忽略，回落位图/文本）
+pub const MAX_CLIPBOARD_HTML_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
+
 /// FIX017.5：剪贴板 PNG/DIB 载荷长度闸门（测试可直测，不分配大缓冲）。
 #[cfg(any(target_os = "windows", test))]
 fn clipboard_len_within_limit(len: usize) -> bool {
@@ -659,6 +662,28 @@ mod win {
         Some(super::CapturedImage { bytes, file_name })
     }
 
+    /// 读剪贴板 CF_HTML（"HTML Format"注册格式）：整段 UTF-8 载荷（含头部偏移），
+    /// 由调用方经 `html_paste::cf_html_fragment` 切片段后解析。格式缺席/取数失败/
+    /// 超上限 → None（热键静默、手动回落位图/文本）。
+    pub fn read_clipboard_html() -> Option<String> {
+        if unsafe { OpenClipboard(0) } == 0 {
+            crate::diag::warn_diag("剪贴板 HTML 读取：打开失败（占用竞争，下次捕获自愈）");
+            return None;
+        }
+        let fmt = html_format();
+        let bytes = if fmt != 0 { copy_format(fmt) } else { None };
+        unsafe { CloseClipboard() };
+        let bytes = bytes?;
+        if bytes.len() > super::MAX_CLIPBOARD_HTML_BYTES {
+            crate::diag::warn_diag(&format!(
+                "剪贴板 HTML 读取：载荷超上限（{} 字节），忽略",
+                bytes.len()
+            ));
+            return None;
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// 读剪贴板图片（三级链：PNG 注册格式原字节 → CF_DIB 编码转 PNG → CF_HDROP 文件引用
     /// **原字节**）。PNG/DIB 分支 file_name=None；文件分支带文件名（PL025）。打开失败/
     /// 格式缺席返回 None——热键路径静默、手动路径可见报错由调用层分派
@@ -866,6 +891,18 @@ pub fn build_cf_html(fragment: &str) -> String {
 #[cfg(target_os = "windows")]
 pub fn read_clipboard_image() -> Option<CapturedImage> {
     win::read_clipboard_image()
+}
+
+/// 读剪贴板 CF_HTML（Windows "HTML Format" 注册格式；PL028 气泡捕获富内容优先）
+#[cfg(target_os = "windows")]
+pub fn read_clipboard_html() -> Option<String> {
+    win::read_clipboard_html()
+}
+
+/// 读剪贴板 CF_HTML（非 Windows 空桩：无 CF_HTML 通道，气泡捕获回落位图/文本）
+#[cfg(not(target_os = "windows"))]
+pub fn read_clipboard_html() -> Option<String> {
+    None
 }
 
 /// 读剪贴板图片（非 Windows 占位：图捕获不可用，热键/手动均回落文本）

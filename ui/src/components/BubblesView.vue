@@ -388,11 +388,13 @@ function onRowClick(item: BubbleItem, e: MouseEvent): void {
 async function onRowDblClick(item: BubbleItem): Promise<void> {
   // FIX010.1：掐已武装拍子前置（同 TodoList）
   clearTimeout(clickTimer);
-  // FIX009.4：离场塌缩窗口双击防幽灵复制——已删 id 的 bubble_copy 必然 NotFound
+  // FIX009.4：离场塌缩窗口双击防幽灵复制——已删 id 的块列表必然为空
   if (!items.value.some((it) => it.id === item.id)) return;
   if (isSuppressed()) return; // 拖拽收场落点双击不当作复制（A6，detail.js:145 同款）
   if (rowMaskDead(rowEl(item.id))) return;
   try {
+    // PL028：整条复制保留原 PL025 语义——`bubble_copy` 按 image_origin 裁决
+    // （单文件来源图 → CF_HDROP；截图 / 粘贴图 → 三格式；多块 → 富文本 + 首图位图）
     await invoke("bubble_copy", { id: item.id });
     feedback.value = "copy"; // PL025.6：双击复制回显「已复制」（单态覆盖，无需同清）
     window.clearTimeout(copiedTimer);
@@ -546,6 +548,7 @@ onUnmounted(() => {
         @dblclick="onRowDblClick(item)"
       >
         <span class="b-text">{{ item.text }}</span>
+        <span v-if="item.has_image" class="note-dot" title="含图片"></span>
         <DelButton
           :ref="(el) => setDelRef(item.id, el as InstanceType<typeof DelButton>)"
           :confirming="confirmingId === item.id"

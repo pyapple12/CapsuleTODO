@@ -18,9 +18,25 @@
 .board-shell {
   flex: 1;
   min-height: 0;
+  overflow: hidden; /* PL028：内层块滚动容器的圆角/落影裁切 */
   border-radius: var(--radius-panel);
   background: var(--panel-bg);
   box-shadow: var(--panel-stroke), var(--panel-shadow);
+}
+
+/* PL028：白板块滚动容器（原 textarea 本体；内距/字体沿用旧书写卡视觉节奏） */
+#wb-board.note-scroll {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+#wb-board .note-block-text {
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
 }
 
 .board {
@@ -66,7 +82,7 @@
 }
 
 /* 载入失败禁编辑：板体降透明示意不可写（防空白覆盖旧草稿）；10s 自动重试，无按钮 */
-.board:disabled {
+#wb-board .block-editor-disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

@@ -28,14 +28,14 @@
 - 🖼️ **图片气泡** —— 截图 / 图片文件也能收进气泡；单击看大图、双击用系统程序开原图，复制回保真
 - 📝 **待办清单** —— 单击勾选入档、双击行内改名、拖拽排序、详情板写图文笔记（一段一块、Ctrl+V 直接贴图、图块可拖拽、Ctrl+Enter 保存并关板；有笔记的行左上角红点提示）
 - 📏 **笔记边界** —— 单条详情笔记不超过约 10,000 字符、100 块；超出属非正常使用，不保证保存；粘贴内容超过上限时会静默失败（Ctrl+V 无反应，原文保持不变）
-- 💬 **气泡便签** —— 单击看全文、双击复制回剪贴板、拖拽排序、满额提醒（默认 5 条可调）
-- 🧽 **白板** —— 随写随存的草稿板
+- 💬 **气泡便签** —— 图文混排捕获、只读详情可跨块框选复制、双击整条复制回、拖拽排序、满额提醒（默认 5 条可调）
+- 🧽 **白板** —— 支持图文混排的随写随存草稿板
 - 📌 **托盘常驻** —— 悬停托盘图标实时预览待办；双击标题缩回托盘；托盘菜单可开关置顶 / 贴边吸附
 - 🎒 **绿色便携** —— 单文件 exe，数据全部落在同级 `configs\` 与 `data\`（图片存 `data\images\`）
 
 ### 📥 下载
 
-从 [Releases](../../releases) 下载 `CapsuleTODO_v0.2.4_win_x64.zip`，解压到任意目录，双击 `capsule-todo.exe` 即用——无需安装、不写注册表，首次运行自动在 exe 同级创建 `configs\` 与 `data\`。备份/迁移 = 拷走这两个文件夹。
+从 [Releases](../../releases) 下载 `CapsuleTODO_v0.2.5_win_x64.zip`，解压到任意目录，双击 `capsule-todo.exe` 即用——无需安装、不写注册表，首次运行自动在 exe 同级创建 `configs\` 与 `data\`。备份/迁移 = 拷走这两个文件夹。
 
 > 💡 Windows 10/11（64 位）。玻璃磨砂依赖系统合成器，部分 Win10 旧版本观感略有差异；macOS/Linux 适配在 Windows 版成熟后推进。
 
@@ -75,8 +75,8 @@ CapsuleTODO/
 │   │   ├── main.rs            # 薄入口（release 免黑控制台窗）
 │   │   ├── todo.rs            # 待办纯逻辑（DTO + 文本 / 笔记块校验 + 龄期）
 │   │   ├── bubble.rs          # 气泡纯逻辑（DTO + 捕获校验 + 文本 / 图片类型）
-│   │   ├── whiteboard.rs      # 白板纯逻辑（内容长度校验）
-│   │   ├── storage.rs         # SQLite 仓储（todos / bubbles / whiteboard / note_blocks 四表；
+│   │   ├── block.rs           # 块模型纯逻辑（owner / kind / 块集不变量校验）
+│   │   ├── storage.rs         # SQLite 仓储（todos / bubbles 壳 / blocks 三表；
 │   │   │                      #   块软删除 / 图片落盘命名 / 引用计数 / 孤儿清扫 / 远端占位）
 │   │   ├── html_paste.rs      # 剪贴板 HTML 解析（段落 / 图片 / 脚本样式剥离）
 │   │   ├── image_fetch.rs     # 远端图下载（限长 / 超时 / 总预算 / 并发）
@@ -95,7 +95,7 @@ CapsuleTODO/
 │   │   ├── glass_backdrop.rs  # 玻璃背板（按需 DWM SYSTEMBACKDROP：板开+聚焦挂 / 收板+失焦摘）
 │   │   ├── window_icon.rs     # 窗口图标整定（按系统尺寸从 RT_GROUP_ICON 取帧）
 │   │   ├── single_instance.rs # 单实例闸门（命名 mutex + 唤前事件）
-│   │   └── commands/          # Tauri 命令层（todo / bubble / whiteboard / settings /
+│   │   └── commands/          # Tauri 命令层（todo / blocks / bubble / settings /
 │   │                          #   tray_preview / tray_menu / window；核心脱离 Tauri 直测）
 │   ├── capabilities/          # ACL 权限白名单（拖动等前端能力）
 │   ├── build.rs               # Tauri 构建脚本（dev-diag 内联 ACL）
@@ -104,7 +104,7 @@ CapsuleTODO/
 │   ├── tauri.conf.json        # 窗口 / CSP / 打包配置
 │   └── tauri.dev.conf.json    # dev-only 配置（诊断 capability）
 ├── ui/                        # 🖼️ Vue 3 前端（只做展示，零业务逻辑）
-│   ├── src/components/        # 三页签 + 详情板 + 设置板 + 归档板 + 托盘窗等组件
+│   ├── src/components/        # 三页签 + 详情板 + 共用块编辑器 / 气泡只读视图 + 设置板等组件
 │   ├── src/composables/       # 组合式逻辑（玻璃滑杆 / 整板阅读 / 罩死 / 拖拽 / 选区 …）
 │   ├── src/styles/            # 样式层（玻璃卡 / 清单 / 气泡 / 详情 / 归档 …）
 │   ├── src/dev/               # 冒烟基座 / mock / diagnostics（dev-diag 专用）
@@ -112,7 +112,7 @@ CapsuleTODO/
 │   └── types.ts               # IPC DTO 类型镜像（与 Rust serde 同源）
 ├── design/                    # 🎨 HTML/CSS/JS 设计原型（三页签全交互，观感事实参照）
 ├── images/                    # 🖼️ README 预览图与截图资源
-├── release/                   # 📦 绿色包使用说明（随 zip 分发的那份 README）
+├── release/                   # 📦 随包 README + 发版输入（notes/ 标题与正文）
 ├── configs/                   # ⚙️ 运行时设置 config.json（gitignore，运行时自建）
 ├── data/                      # 🗄️ 运行时数据 todo.db + images/ + todo.log（gitignore，运行时自建）
 ├── AGENTS.md                  # 📐 工程规范与协作纪律
@@ -131,10 +131,9 @@ CapsuleTODO/
 ### 🗺️ 路线图
 
 - ✅ 一期 —— 玻璃待办板（勾选入档 / 图文详情 / 拖拽排序）
-- ✅ 二期 —— 剪贴板气泡 + 全局热键 + 白板（含图片气泡）
+- ✅ 二期 —— 剪贴板气泡 + 全局热键 + 白板（含图片气泡、气泡 / 白板图文块）
 - ⏳ macOS / Linux 适配（下一件大事）
 - 🌐 多语言化 / i18n（后续工作，已登记待细化）
-- 🧩 气泡详情与白板块模型（PL028，待拍板）
 - 🔭 三期 —— AI 辅助规范待办（暂缓，仅记录）
 
 ### 📄 许可
@@ -143,7 +142,13 @@ CapsuleTODO/
 
 ### 🧬 系列
 
-Capsule 系列第四作：CapsuleRetro（包装游戏）→ CapsulePlan（落定计划）→ CapsulePulse（记录时间）→ **CapsuleTODO（桌面清单）**。
+同作者当前三个桌面项目（点击项目名进入仓库，点击「最新发布」下载绿色包）：
+
+| 项目            | 定位     | 仓库                                                                | 发布                                                                  |
+| --------------- | -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| CapsulePulse    | 记录时间 | [pyapple12/CapsulePulse](https://github.com/pyapple12/CapsulePulse) | [最新发布](https://github.com/pyapple12/CapsulePulse/releases/latest) |
+| **CapsuleTODO** | 桌面清单 | [pyapple12/CapsuleTODO](https://github.com/pyapple12/CapsuleTODO)   | [最新发布](https://github.com/pyapple12/CapsuleTODO/releases/latest)  |
+| AccelWorld      | 天穹时钟 | [pyapple12/AccelWorld](https://github.com/pyapple12/AccelWorld)     | [最新发布](https://github.com/pyapple12/AccelWorld/releases/latest)   |
 
 ---
 
@@ -160,14 +165,14 @@ A glassmorphic desktop TODO board that lives in the corner of your screen — no
 - 🖼️ **Image bubbles** — screenshots and image files land as bubbles too; click to view large, double-click to open the original, copy back faithfully
 - 📝 **Todo board** — one-click archive, inline rename (double-click), drag to reorder, rich text & image notes in the detail panel (one block per paragraph, Ctrl+V to paste images, drag image blocks, Ctrl+Enter to save and close; rows with a note show a red dot)
 - 📏 **Note limits** — keep a note under about 10,000 characters and 100 blocks; exceeding this is outside normal use and is not guaranteed to save; a paste that would exceed the limit fails silently (Ctrl+V does nothing and the original content is kept)
-- 💬 **Bubble tray** — full-text view, copy-back on double-click, drag to reorder, configurable capacity reminder (default 5)
-- 🧽 **Whiteboard** — a scratch pad that saves itself
+- 💬 **Bubble tray** — rich text + image capture, read-only detail with cross-block selection and copy, double-click to copy the whole bubble, drag to reorder, configurable capacity reminder (default 5)
+- 🧽 **Whiteboard** — a scratch pad with mixed text and images that saves itself
 - 📌 **Tray-native** — hover the tray icon for a live todo preview; double-click the title to tuck the board back into the tray; top-most and edge-snap are toggled from the tray menu
 - 🎒 **Portable** — a single exe; all data stays in `configs/` + `data/` beside it (images under `data/images/`)
 
 ### 📥 Download
 
-Grab `CapsuleTODO_v0.2.4_win_x64.zip` from [Releases](../../releases), unzip anywhere, and run `capsule-todo.exe`. No installer, no registry writes — first launch creates `configs\` and `data\` next to the exe. To back up or migrate, just copy those two folders.
+Grab `CapsuleTODO_v0.2.5_win_x64.zip` from [Releases](../../releases), unzip anywhere, and run `capsule-todo.exe`. No installer, no registry writes — first launch creates `configs\` and `data\` next to the exe. To back up or migrate, just copy those two folders.
 
 > 💡 Windows 10/11 x64. The acrylic effect depends on the OS compositor; older Win10 builds may look slightly different. macOS/Linux support is planned after the Windows release matures.
 
@@ -207,8 +212,8 @@ CapsuleTODO/
 │   │   ├── main.rs            # thin entry point (no console window in release)
 │   │   ├── todo.rs            # todo pure logic (DTO + text/note-block validation + age levels)
 │   │   ├── bubble.rs          # bubble pure logic (DTO + capture validation + text/image kind)
-│   │   ├── whiteboard.rs      # whiteboard pure logic (length validation)
-│   │   ├── storage.rs         # SQLite repository (todos / bubbles / whiteboard / note_blocks;
+│   │   ├── block.rs           # block model pure logic (owner / kind / block-set invariants)
+│   │   ├── storage.rs         # SQLite repository (todos / bubbles shell / blocks;
 │   │   │                      #   block soft-delete / image files / ref-count / orphan sweep / remote placeholders)
 │   │   ├── html_paste.rs      # clipboard HTML parser (paragraphs / images / script-style stripping)
 │   │   ├── image_fetch.rs     # remote image download (size / timeout / total budget / concurrency)
@@ -227,7 +232,7 @@ CapsuleTODO/
 │   │   ├── glass_backdrop.rs  # glass backdrop (on-demand DWM SYSTEMBACKDROP: attach when board open + focused, detach on close/blur)
 │   │   ├── window_icon.rs     # window icon tuning (system-size frames from RT_GROUP_ICON)
 │   │   ├── single_instance.rs # single-instance gate (named mutex + activation event)
-│   │   └── commands/          # Tauri command layer (todo / bubble / whiteboard / settings /
+│   │   └── commands/          # Tauri command layer (todo / blocks / bubble / settings /
 │   │                          #   tray_preview / tray_menu / window; cores testable without Tauri)
 │   ├── capabilities/          # ACL allowlist (drag & other frontend capabilities)
 │   ├── build.rs               # Tauri build script (dev-diag inline ACL)
@@ -236,7 +241,7 @@ CapsuleTODO/
 │   ├── tauri.conf.json        # window / CSP / bundle config
 │   └── tauri.dev.conf.json    # dev-only config (diagnostic capability)
 ├── ui/                        # 🖼️ Vue 3 frontend (presentation only, zero business logic)
-│   ├── src/components/        # three tabs + detail / settings / archive overlays + tray windows
+│   ├── src/components/        # three tabs + detail / shared block editor / read-only bubble view + settings overlays
 │   ├── src/composables/       # composables (glass slider / board read / mask-dead / drag / selection …)
 │   ├── src/styles/            # style layer (glass card / list / bubbles / detail / archive …)
 │   ├── src/dev/               # smoke-test harness & mocks (dev-diag only)
@@ -244,7 +249,7 @@ CapsuleTODO/
 │   └── types.ts               # IPC DTO type mirror (same source as Rust serde)
 ├── design/                    # 🎨 HTML/CSS/JS design prototype (fully interactive, visual reference)
 ├── images/                    # 🖼️ README preview & screenshots
-├── release/                   # 📦 portable-package README (shipped inside the zip)
+├── release/                   # 📦 portable-package README + release notes (title & body under notes/)
 ├── configs/                   # ⚙️ runtime settings config.json (gitignored, auto-created)
 ├── data/                      # 🗄️ runtime data todo.db + images/ + todo.log (gitignored, auto-created)
 ├── AGENTS.md                  # 📐 engineering conventions & collaboration discipline (Chinese)
@@ -263,10 +268,9 @@ CapsuleTODO/
 ### 🗺️ Roadmap
 
 - ✅ Phase 1 — glass todo board (check, archive, rich-text detail, drag reorder)
-- ✅ Phase 2 — clipboard bubbles + global hotkey + whiteboard (incl. image bubbles)
+- ✅ Phase 2 — clipboard bubbles + global hotkey + whiteboard (incl. image bubbles, rich text + image blocks)
 - ⏳ macOS / Linux adaptors (next major item)
 - 🌐 Internationalization / i18n (registered for later)
-- 🧩 Bubble detail & whiteboard block model (PL028, decisions pending)
 - 🔭 Phase 3 — AI-assisted todo structuring (deferred, recorded only)
 
 ### 📄 License
@@ -275,4 +279,10 @@ Released under the [MIT License](LICENSE).
 
 ### 🧬 Series
 
-Part of the **Capsule** series: CapsuleRetro (game wrapper) → CapsulePlan (planner) → CapsulePulse (time tracker) → **CapsuleTODO (desktop list)**.
+Three current desktop projects by the same author (the project name opens its repository; "Latest release" downloads the portable zip):
+
+| Project         | What it is                 | Repository                                                          | Release                                                                     |
+| --------------- | -------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| CapsulePulse    | Work-time tracker          | [pyapple12/CapsulePulse](https://github.com/pyapple12/CapsulePulse) | [Latest release](https://github.com/pyapple12/CapsulePulse/releases/latest) |
+| **CapsuleTODO** | Desktop todo board         | [pyapple12/CapsuleTODO](https://github.com/pyapple12/CapsuleTODO)   | [Latest release](https://github.com/pyapple12/CapsuleTODO/releases/latest)  |
+| AccelWorld      | Accel World-inspired clock | [pyapple12/AccelWorld](https://github.com/pyapple12/AccelWorld)     | [Latest release](https://github.com/pyapple12/AccelWorld/releases/latest)   |

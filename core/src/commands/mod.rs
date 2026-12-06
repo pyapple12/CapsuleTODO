@@ -1,11 +1,11 @@
 //! Tauri 命令层：共享上下文与错误封装（命令按职责分文件）。
 
+pub mod blocks;
 pub mod bubble;
 pub mod settings;
 pub mod todo;
 pub mod tray_menu;
 pub mod tray_preview;
-pub mod whiteboard;
 pub mod window;
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
@@ -13,7 +13,6 @@ use crate::bubble::BubbleError;
 use crate::settings::{SettingsError, WindowSettings};
 use crate::storage::{Storage, StorageError};
 use crate::todo::TodoError;
-use crate::whiteboard::WhiteboardError;
 
 /// 应用共享上下文：清单存储 + 运行时设置（单一事实源 = db + config.json；
 /// 锁序 storage → settings 单向禁反向）
@@ -49,10 +48,8 @@ pub enum CommandError {
     /// 剪贴板读写失败或剪贴板内容不可用，承载错误说明
     Clipboard(String),
     /// 气泡捕获校验失败（空文本/超长，FIX009.8 从 Clipboard 错桶归位——业务规则
-    /// 拒绝非剪贴板不可用，对齐 Todo/Whiteboard 专属变体形态），承载错误说明
+    /// 拒绝非剪贴板不可用，对齐 Todo 专属变体形态），承载错误说明
     Bubble(String),
-    /// 白板内容非法，承载错误说明
-    Whiteboard(String),
     /// 设置持久化失败（JSON/IO），承载错误说明
     Settings(String),
     /// 窗口操作失败（主窗缺失/set_* 调用失败/非法参数，FIX006.13 从 Settings 挪用
@@ -73,7 +70,6 @@ impl serde::Serialize for CommandError {
             | CommandError::Storage(msg)
             | CommandError::Clipboard(msg)
             | CommandError::Bubble(msg)
-            | CommandError::Whiteboard(msg)
             | CommandError::Settings(msg)
             | CommandError::Window(msg)
             | CommandError::Hotkey(msg) => serializer.serialize_str(msg),
@@ -89,7 +85,6 @@ impl std::fmt::Display for CommandError {
             | CommandError::Storage(msg)
             | CommandError::Clipboard(msg)
             | CommandError::Bubble(msg)
-            | CommandError::Whiteboard(msg)
             | CommandError::Settings(msg)
             | CommandError::Window(msg)
             | CommandError::Hotkey(msg) => write!(f, "{msg}"),
@@ -100,6 +95,13 @@ impl std::fmt::Display for CommandError {
 
 impl From<TodoError> for CommandError {
     fn from(err: TodoError) -> Self {
+        CommandError::Todo(err.to_string())
+    }
+}
+
+impl From<crate::block::BlockError> for CommandError {
+    fn from(err: crate::block::BlockError) -> Self {
+        // 块不变量拒绝沿业务规则错桶（原 note 保存同款文案路径）
         CommandError::Todo(err.to_string())
     }
 }
@@ -115,12 +117,6 @@ impl From<BubbleError> for CommandError {
         // FIX009.8：业务规则拒绝归 Bubble 专属变体（原错投 Clipboard 与变体文档
         // "剪贴板读写失败"定义不符）
         CommandError::Bubble(err.to_string())
-    }
-}
-
-impl From<WhiteboardError> for CommandError {
-    fn from(err: WhiteboardError) -> Self {
-        CommandError::Whiteboard(err.to_string())
     }
 }
 
@@ -163,11 +159,6 @@ mod tests {
             serde_json::to_string(&CommandError::Clipboard("剪贴板无文本内容".into()))
                 .expect("序列化必须成功"),
             "\"剪贴板无文本内容\""
-        );
-        assert_eq!(
-            serde_json::to_string(&CommandError::Whiteboard("白板内容过长".into()))
-                .expect("序列化必须成功"),
-            "\"白板内容过长\""
         );
         assert_eq!(
             serde_json::to_string(&CommandError::Settings("config.json 保存失败".into()))

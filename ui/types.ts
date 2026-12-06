@@ -4,11 +4,15 @@
  * 的一半兼容余量，联动关系锚 core/src/todo.rs 注释——改上限两端同步） */
 export const UI_TEXT_MAX_LEN = 12;
 
-/** 详情笔记长度上限（FIX014.6：与 Rust `todo::MAX_NOTE_LEN` 同值；改一处两端同步） */
+/** 详情笔记长度上限（PL028：与 Rust `block::MAX_BLOCK_TEXT_LEN` 同值；改一处两端同步） */
 export const UI_NOTE_MAX_LEN = 10_000;
 
-/** 详情块数上限（FIX014.6：与 Rust `todo::MAX_NOTE_BLOCKS` 同值；改一处两端同步） */
+/** 详情块数上限（PL028：与 Rust `block::MAX_BLOCKS` 同值；改一处两端同步） */
 export const UI_NOTE_MAX_BLOCKS = 100;
+
+/** 远端图下载占位文案（PL028：与 Rust `storage::PENDING_NOTE_IMAGE_TEXT` 同源，
+ * 改一处必须同步；后台成功/失败事件都按这个文本判断本地是否仍是占位） */
+export const PENDING_IMAGE_TEXT = "🖼 下载中…";
 
 /** 龄期提醒档位（镜像 AgeLevel；裁决在 Rust，前端只读渲染） */
 export type AgeLevel = "None" | "Yellow" | "Red";
@@ -30,24 +34,53 @@ export interface TodoItem {
   has_note: boolean;
 }
 
-/** 详情块类型（镜像 NoteBlockKind，PL027） */
-export type NoteBlockKind = "Text" | "Image";
+/** 块类型（镜像 BlockKind，PL028） */
+export type BlockKind = "Text" | "Image";
 
-/** 详情块（镜像 NoteBlockView）：note = 有序块序列（一段一行一块，图块插在文字之间） */
-export interface NoteBlock {
+/** 详情块类型别名（PL028 起统一 BlockView；保留旧名供既有用例与语义引用） */
+export type NoteBlockKind = BlockKind;
+
+/** 块域（镜像 BlockOwner）：note = 清单详情 / bubble = 气泡 / board = 白板 */
+export type BlockOwnerKind = "note" | "bubble" | "board";
+
+/** 块视图（镜像 BlockView，PL028）：有序块序列（一段一行一块，图块插在文字之间） */
+export interface BlockView {
   /** 块唯一标识（本地新块在保存前为 0） */
   id: number;
   /** 块类型 */
-  kind: NoteBlockKind;
+  kind: BlockKind;
   /** 文本内容（图块恒空串） */
   text: string;
-  /** 图片绝对路径（图块专用，文本块 null）——有预览时后端回预览路径（详情秒开） */
+  /** 图片绝对路径（图块专用，文本块 null）——有预览时后端回预览路径 */
   image_path: string | null;
+}
+
+/** 详情块别名（PL027 名称，PL028 起 = BlockView） */
+export type NoteBlock = BlockView;
+
+/** 块保存入参（镜像 BlockInput，PL028）：新块 id = 0，图块只回既有 id */
+export interface BlockInput {
+  /** 块 id（0 = 本地新文本块） */
+  id: number;
+  /** 块类型 */
+  kind: BlockKind;
+  /** 文本内容（图块恒空串） */
+  text: string;
+}
+
+/** 复制入参（镜像 Rust NoteCopyBlockInput，PL028）：文本块原文 + 图块 id */
+export interface NoteCopyBlockInput {
+  /** 块类型 */
+  kind: BlockKind;
+  /** 选区内的文本（图块恒空串） */
+  text: string;
+  /** 图块 id（文本块也带，供原地复用） */
+  block_id: number;
 }
 
 /** 粘贴插图结果（镜像 NotePasteOutcome，PL027）：image = 已插入并回新块列表；
  * no_image = 剪贴板无图（前端回落文本粘贴） */
-export type NotePasteOutcome = { status: "image"; blocks: NoteBlock[] } | { status: "no_image" };
+export type NotePasteOutcome = { status: "image"; blocks: BlockView[] } | { status: "no_image" };
 
 /** 远端图后台任务（镜像 PendingImageJob，PATCH002.76）：blockId = 占位文本块 id */
 export interface PendingImageJob {
@@ -71,15 +104,16 @@ export type TodoView = TodoItem & {
   age_level: AgeLevel;
 };
 
-/** 单条气泡（镜像 BubbleItem） */
+/** 单条气泡（镜像 BubbleItem，PL028 起为块壳的派生预览） */
 export interface BubbleItem {
   /** 条目唯一标识（创建序） */
   id: number;
-  /** 气泡文本（图片气泡 = 自动占位文案） */
+  /** 预览文本 = 首块文本；首块为图 → 占位文案（截图 / 文件图按后端派生） */
   text: string;
-  /** 气泡类型（镜像 BubbleKind；Image = 图片气泡，板面渲染图片——列表载荷不带图，
-   * 图片走 bubble_get_image_path 按需取落地路径，PL024/PL025） */
-  kind: "Text" | "Image";
+  /** 首块类型（Image = 首块即图，列表行仍只显示占位文案） */
+  kind: BlockKind;
+  /** 任意图块存在（列表红点角标依据，PL028） */
+  has_image: boolean;
 }
 
 /** 气泡页快照（镜像 BubbleSnapshot；满额提醒显隐由前端本地阈值裁决，FIX004.23） */
