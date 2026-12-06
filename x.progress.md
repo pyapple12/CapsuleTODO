@@ -1086,19 +1086,6 @@
 - [x] FIX020.2 [P3] 贴边吸附使用工作区而非整屏 —— `core/src/lib.rs::snap_if_needed` 改用 `monitor.work_area()` 的 `position/size`；`core/src/snap.rs` 补工作区底部任务栏 40px 用例，断言落位 `1040 - 400 - 5`。验证：`cargo test`（329 lib + 4 integration，默认/dev-diag）通过；live 目验按用户定案不做（2026-10-25 完成）。
 - [x] FIX020.3 [收尾] 第18轮审计修复收尾验证 —— **2026-10-25 收口**：`cargo fmt --check`、clippy（默认/dev-diag，`-D warnings`）、`cargo test`（默认/dev-diag，329 lib + 4 integration）、`cargo doc --no-deps`、`cargo check --release --locked`、`npm test`（166/30）、`npm run build`、`npm run build:diag`、prettier 全部通过；A020 状态回填为已收口；P52–P61 / T49–T60 保留。验证：全量门禁稳定绿；FIX020.2 live 目验按用户定案不做。
 
-## 未完成
-
-### PL028: 气泡详情 + 白板 → 块模型（图文混排与粘贴推广） [2026-10-18 用户立项；方案见 z.plan 附录 PL028]
-
-> 范围：把 PL027 的块模型（一段一行一块 + 图块混排 + Ctrl+V 贴图 + 拖拽调序 + 域内引用计数）**推广到气泡详情与白板**。**三条决策点待拍**（多态块表 vs 三张平行表 / 气泡行内预览口径 / 白板长度上限的块口径）。**2026-10-18 晚细化到函数级**。
-
-- [ ] PL028.1 [P1] 存储层：块表泛化（`note_blocks` → `blocks(owner_kind, owner_id, …)`）+ `whiteboard.content` 与 `bubbles` 单块语义迁移 —— 做法：迁移幂等、旧列/旧表 DROP（沿 PL027 `todos.note` 退役先例）；引用计数 / 孤儿清扫 / 落盘前缀（`note_` / `bubble_` / `board_`）按 `owner_kind` 分派。**验证**：TDD（迁移幂等 + 计数归零才删 + 三域隔离 + 契约断言）
-- [ ] PL028.2 [P1] 命令层：`note_blocks_*` → `blocks_*(ownerKind, ownerId, …)` + 校验单点 `validate_blocks` —— **验证**：命令核心直测全绿 + serde 契约断言
-- [ ] PL028.3 [P1] 前端：块编辑器抽成共享组件 `ui/src/components/BlockEditor.vue`（拆块 / 合并 / 删除 / 粘贴 / 撤销 / 跨块框选 / 拖拽 / 自动增高）三宿主复用 —— **验证**：vue-tsc + build 绿 + IAB（三宿主行为一致）
-- [ ] PL028.4 [P1] 气泡详情接入块编辑器（含系统 Ctrl+V 图文粘贴）+ 列表行内预览口径落地 —— **验证**：IAB + live（图文混排粘贴正确 + 行内预览正确）
-- [ ] PL028.5 [P1] 白板接入块编辑器（`content` 迁块 + 长度上限块口径） —— **验证**：IAB + live（白板图文混排 + 持久化往返）
-- [ ] PL028.6 [P2] 收口：全量门禁 + 真实库副本迁移回归 + 文档连带 + 版本推进 —— **验证**：cargo fmt/clippy/test/doc + vue-tsc/build + prettier 全绿 + 迁移往返
-
 ### PATCH004: 详情跨块选区 Ctrl+X 剪切 [GitHub#1]
 
 > 来源：GitHub issue #1（2026-11-30 用户 live 发现；只读定位完成，未改代码）。现状：`Ctrl+C` 已由板级 `onWindowKeydown` 接管走 `note_copy_selection`；`Ctrl+X` 无分支，落回原生 cut，只剪当前 textarea 的选区。跨块拖选时 `collapseAll(hideKey)` 保留源块原生选区，因此表现为“只剪掉源块一截”，复制正常。
@@ -1121,3 +1108,32 @@
 - [x] FIX021.4 [收尾] 第19轮审计修复收尾验证 —— 做法：全量门禁 `cargo fmt --check`、clippy（默认 / dev-diag，`-D warnings`）、`cargo test`（默认 / dev-diag）、`cargo doc --no-deps`、`cargo check --release --locked`、`npm test`、`npm run build`、`npm run build:diag`、prettier；回填 z.plan A021 状态为已收口并勾选本组。验证：门禁稳定绿。（2026-12-03 收口：`cargo fmt --check`、clippy（默认 / dev-diag，`-D warnings`）、`cargo test`（默认 / dev-diag，332 lib + 4 integration）、`cargo doc --no-deps`、`cargo check --release --locked`、`npm test`（182 / 30 文件）、`npm run build`、`npm run build:diag`、prettier 全绿；z.plan A021 状态已回填。）
 - [x] FIX021.5 [P3] 热键长按重复触发（观察项 R6） —— 做法：`core/src/hotkey.rs` 新增 `MOD_NOREPEAT`（0x4000）常量，唯一注册点改为 `RegisterHotKey(0, HOTKEY_ID, combo.mods | MOD_NOREPEAT, combo.vk)`；只进注册位，不改 `combo.mods` 与解析 / 显示。验证：`cargo test`（332 lib + 4 integration）、clippy（默认 + dev-diag）通过；OS 级自动重复无单测，手动长按热键观察只捕获一次（可选）。（2026-12-03 已完成：常量与调用点已落，现有解析/显示用例未受影响。）
 - [x] FIX021.6 [P3] todo `sort_order` 回填测试盲区（观察项 R12a） —— 做法：`core/tests/sort_order_migration.rs` 迁移打开后直查 `SELECT id, sort_order FROM todos / bubbles ORDER BY id`，断言 `[(1,0),(2,1),(3,2),(4,0)]` 与 `[(1,2),(2,1),(3,0)]`（NULL 时 `list` 按 id 兜底，旧断言抓不到漏回填）。验证：`cargo test --test sort_order_migration` + 全量 `cargo test`。（2026-12-03 已完成：直查断言已落，迁移用例通过。）
+
+## 未完成
+
+### PL028: 气泡详情 + 白板 → 块模型（图文混排与粘贴推广） [2026-10-18 用户立项；方案见 z.plan 附录 PL028]
+
+> 范围：把 PL027 的块模型推广到气泡与白板。**2026-12-06 定案**：单张 `blocks` 多态表；**气泡捕获按块规范切、详情只读**（框选 / 复制同清单详情，不编辑）；**白板 = 可编辑块宿主**；气泡列表首块预览 + 含图红点角标；上限统一 10,000 字符 / 100 块；`image_origin` 保复制回语义；远端图任务泛化 owner。
+>
+> 补充要求（2026-12-06 复核）：① 捕获去重按整条签名；失败 / 超限按 note 粘贴同款降级（手动可见 / 热键静默），纯文本按段落切；② 热键 **B 定案**（富内容预检 → 直接捕获，否则 Ctrl+C 捕选区；纯文本仍靠选中后按热键）；③ `bubble_remove` / `bubble_clear` / `todo_remove` / 归档回收同事务删块 + 图片，启动清扫 owner 孤儿；④ 只读文本块用 `readonly` textarea，框选 / Ctrl+A / Ctrl+C 同清单详情，编辑键不响应；⑤ DTO / mock / types 改预览字段，图片路径改 `block_id`，复制分选区 / 整条两套 payload；⑥ 白板保留 `loadFailed` / 错误重试 / 关窗切页 flush，图块软边对齐；⑦ 优化：`BlockRepo`、单查询预览、展示子组件共用、`ingest` 单点、迁移 dry-run。
+
+#### 阶段 A：存储与命令底座
+
+- [ ] PL028.1 [P1] `blocks` 多态表 + `BlockOwner` + 仓储 + 校验单点（只加不切） —— 做法：`core/src/storage.rs` 建 `blocks(owner_kind, owner_id, sort_order, kind, text, image_hash, image_file, image_origin, source_url, deleted_at)`；新增 `BlockOwner`（note / bubble / board 枚举）与 `BlockRepo`（list / save / insert_parts / reorder / purge / copy 读取）收口 owner 条件；复合索引 `(owner_kind, owner_id, sort_order)` + `image_file` 索引；`validate_blocks` 从 `todo::validate_note_blocks` 泛化（至少一个文本块 / 无换行 / 10,000 字符 / 100 块 / 末块不为图）；本步不切任何现有路径。**验证**：存储单测（CRUD / 排序 / 域隔离 / reopen 幂等）+ `cargo test` 全绿。
+- [ ] PL028.2 [P1] 清单详情迁移到 `blocks`（行为不变） —— 做法：`note_blocks` → `blocks(owner_kind='note')` 迁移（事务 + 幂等 + 备份 + 计数日志）；`commands/todo.rs` 的 `note_blocks_*` 改 `blocks_*(ownerKind='note', ownerId=todoId)`；`DetailOverlay.vue` 的 invoke 名/参数同步；**同步把 note 图片引用计数 / 删除 / 孤儿查询切到 `blocks`**；DROP `note_blocks`；迁移前备份 `data/todo.db`。**验证**：迁移往返 + 清单详情 58 用例 + 全量 182 前端用例 + live 清单详情回归。
+- [ ] PL028.3 [P1] `BlockEditor` 抽取 + 清单详情切换 —— 做法：先抽展示子件（文本块 / 图块 / 图片打开 / 选择层），再把块区从 `DetailOverlay.vue` **整体移动**到 `ui/src/components/BlockEditor.vue`（块列表 / 拆合 / 删除 / 粘贴 / 撤销 / 跨块框选 / 拖拽 / 自动增高），宿主注入 save / copy / paste / openImage；清单详情先切，气泡不接编辑器；**禁止顺手重构**。**验证**：现有 182 条前端用例全绿 + vue-tsc / build + 清单详情 live 回归。
+- [ ] PL028.4 [P1] 气泡存储迁移 + 列表预览/角标（单块等价） —— 做法：`bubbles` 内容列迁移为 `blocks(owner_kind='bubble')`；`bubbles` 只留 `id` / `sort_order` 壳；**同步把 bubble 图片引用计数 / 删除 / 清空切到 `blocks`**；`bubble_capture` 文本 / 图片两条路径改为写 shell + 单块；`bubble_list` 派生 `previewText` / `hasImage`（首块文本；首块为图 → 占位文案；含图 → `hasImage`）；`bubble_remove` / `bubble_clear` 同事务删块 + 图片；详情读 `blocks`（单块渲染等价，展示子件复用 PL028.3）；图块按 `block_id` 取路径 / 开原图；`types.ts` / mock / parity 同步。**验证**：迁移 + 列表预览/角标 + 删除/清空 + 单块详情 live 等价 + 拖动顺序回归。
+
+#### 阶段 B：编辑器
+
+- [ ] PL028.5 [P1] 跨域护栏 + 启动清扫（note / bubble） —— 做法：共享 `sweep_orphan_images(owner)` / `purge_deleted(owner)` / 启动清扫；`BlockOwner` 强类型 + 复合索引生效；三域隔离测试（note / bubble 互不改写、互不删除）；`image_origin` 值域统一（note NULL / bubble screenshot|file / board paste）；board 在 PL028.6 接入同一套。**验证**：跨域互不删除 + “owner 不存在”的孤儿清理 + 启动清扫用例。
+- [ ] PL028.6 [P1] 白板迁移 + 接入编辑器 —— 做法：`whiteboard.content` 按行拆文本块迁 `blocks(owner_kind='board', owner_id=1)`，`whiteboard` 表退役；同步把 board 图片引用 / 孤儿接入 PL028.5 的共享清扫；`WhiteboardView.vue` 用 `BlockEditor`，保留白板壳 / 滚动 / 滑杆 / 软边；`Ctrl+S` = flush（保存并退出输入）；保留 `loadFailed` 禁编辑、错误行 + 重试、关窗 / 切页 flush；空态首次不建行、清空留一个空文本块；上限 10,000 / 100。**验证**：迁移 + 图文混排 + 持久化往返 + 滚动 / 滑杆 / 软边 live。
+
+#### 阶段 C：气泡能力
+
+- [ ] PL028.7 [P1] 气泡只读详情（框选 / 复制） —— 做法：文本块用 `readonly` textarea（保 `selectionStart` / caret API），图块只读；复用 `useNoteSelection` 只读 + `blocks_copy_selection`；跨块框选 / Shift 扩选 / Ctrl+A / Ctrl+C 同清单详情；图块双击开原图；Enter / Backspace / Delete / Ctrl+X / 粘贴 / 撤销 / 块拖拽不响应；复制分选区 / 整条两套 payload（多图与文件图规则实现时定）。**验证**：组件用例（只读选择 / 复制 / 编辑键不响应）+ live。
+- [ ] PL028.8 [P1] 气泡捕获切块 + 去重 + 降级 + 热键 B —— 做法：捕获 **CF_HTML 优先**（复用 `html_paste` / `insert_note_parts`；段落 / 换行 → 文本块，`<img>` → 图块；`data:` 直解，http(s) 占位 + 后台）→ 位图 → 纯文本；整条签名去重；超限 / 解析失败按 note 粘贴同款降级（手动可见 / 热键静默）；**热键 B**：富内容（HTML / 位图）预检 → 直接捕获剪贴板，无富内容 → 合成 Ctrl+C 捕选区；pending 任务 / 事件带 owner；owner 删除 / 清空竞态。**验证**：三入口用例 + 去重 + 降级 + 热键两种用法 live + pending 竞态。
+
+#### 阶段 D：收口
+
+- [ ] PL028.9 [P2] 收口 —— 做法：迁移 dry-run（备份 + 计数日志）+ 真实库副本回归 + 全量门禁 + live（气泡 HTML 混排 / 只读复制 / 角标 / 拖动；白板混排 / 持久化 / 滚动）+ 文档 + 版本推进。**验证**：cargo fmt/clippy/test/doc + vue-tsc/build + prettier 全绿 + 迁移往返 + live 回执。

@@ -8,6 +8,8 @@
 [![Rust](https://img.shields.io/badge/Rust-1.99-orange.svg)](https://www.rust-lang.org)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](https://vuejs.org)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/pyapple12/CapsuleTODO?label=Stars)](../../stargazers)
+[![Downloads](https://img.shields.io/github/downloads/pyapple12/CapsuleTODO/total?label=Downloads)](../../releases)
 
 <p align="center">
   <img src="images/Github-Preview-Image.jpg" alt="CapsuleTODO —— 玻璃质感的桌面 Todo 看板（清单 / 气泡 / 白板 三屏预览）" />

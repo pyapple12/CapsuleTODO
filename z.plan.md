@@ -7,6 +7,10 @@
 
 （从新到旧；版本号 = 提交四段式，详见 AGENTS.md 版本线）
 
+- **V0.2.5.2 热键防长按重复与迁移回填测试补强**（2026-12-03，commit `eeb33e2`：`RegisterHotKey` 加 `MOD_NOREPEAT`；`todos/bubbles.sort_order` 回填直查断言；观察项复核 R6/R12a 修复）→ 附录 A021 / FIX021.5–.6
+- **V0.2.5.1 审计 P3 修复与自动发版流程**（2026-12-03，commit `834e4f1`：详情快照补 `changed` 广播 / pending 占位拆合守卫 / 默认落位改工作区；新增 `release.yml`；观察项 P62–P66 / T61–T64 登记）→ 附录 A021
+- **A021 第19轮全量审计闭环**（2026-12-03：P0–P2 无，P3×3 修复；观察项按独立根因复核并归并）→ 附录 A021
+- **V0.2.4 详情跨块选区 Ctrl+X 剪切发布**（2026-12-01，tag `v0.2.4` = `701b9d6`：PATCH004 全组；前端 176 / 30 文件、Rust 329 lib + 4 integration）→ 附录 PATCH004
 - **V0.2.3 详情图文混排正式版**（2026-10-25，tag `v0.2.3` = `f7ede19`：PL027 块模型 + PATCH002 详情交互 + A014–A020 审计闭环；Rust 329 lib + 4 integration / 前端 166 测试绿；CI `gate` + `linux-check` 全绿；绿色单 exe 与发布 zip 已构建）→ 附录 PL027 / PATCH002 / A014–A020
 - **A020 第 18 轮全量审计闭环**（2026-10-25：P3×2 远端图占位原子化、吸附工作区；观察项整合 P52–P61 / T49–T60）→ 附录 A020
 - **A019 第 17 轮全量审计闭环**（2026-10-25：FIX019.1/.2/.3/.6/.12；T43–T48 / P49–P51 定案）→ 附录 A019
@@ -56,19 +60,19 @@
 
 ## 二、待完成
 
-**下一件大事：macOS/Linux 适配**（2026-10-04 用户定案——取代原三期位置提前；三期 AI 暂缓仅记录见计划书 §6；适配方案待立项讨论：玻璃材质分平台分支已有 cfg 骨架，托盘/热键/吸附的 Win32 直连模块需平台等价层）。
+**进行中：PL028 气泡详情 + 白板 → 块模型**（2026-10-18 立项；2026-12-06 定案：单张 `blocks` 表 / 气泡捕获按块切且详情只读 / 白板可编辑 / 首块预览 + 图角标 / 10,000 字符 + 100 块；方案见附录 PL028，执行拆条见 x.progress.md）。
 
-**后续工作（提前登记）：多语言化 / i18n**（2026-10-25 用户定案加入后续工作；范围待细化：界面文案、托盘菜单、设置项、发布说明与日期/时间格式；语言切换策略与资源文件组织待立项讨论，暂不排期）。
+**下一项：多语言化 / i18n**（2026-12-06 用户定案提前，优先于跨平台适配；范围待细化：界面文案、托盘菜单、设置项、发布说明与日期/时间格式；语言切换策略与资源文件组织待立项讨论）。
 
-**进行中：PL028 气泡详情 + 白板 → 块模型**（2026-10-18 立项，待拍三条决策点：多态块表 vs 三张平行表 / 气泡行内预览口径 / 白板长度上限块口径；方案见附录 PL028，执行拆条见 x.progress.md）。
+**暂缓：macOS/Linux 适配**（2026-12-06 用户定案暂时不弄；保留记录，触发时重评。玻璃材质分平台分支已有 cfg 骨架，托盘 / 热键 / 吸附的 Win32 直连模块需平台等价层）。
 
-**待实现：PATCH004 详情跨块选区 Ctrl+X 剪切**（2026-11-30 立项，[GitHub#1](https://github.com/pyapple12/CapsuleTODO/issues/1)；方案见附录 PATCH004，执行拆条见 x.progress.md）。
+**暂缓：三期 AI 规范**（仅记录，见 `CapsuleTODO_plan.md` §6）。
 
 近期小项：
 
-- **README 顶部截图 + Social preview**：等用户实际使用一段时间积累真实内容后再截（活数据界面），上传仓库 Settings → Social preview；Release 说明可 Edit 补图
+- **Social preview**：README 顶部预览图已入库（V0.2.2.5）；仓库 Settings → Social preview 仍待上传；若后续要用真实使用截图替换，按需更新。
 
-历史收口备忘：APP 回归模式（PL008–PL014 直干 main + 终验收制）已完结归档；一期定案要点（置顶、全屏让位、位置记忆、任务栏不隐藏、开机自启不做 y.problems#4）与二期定案已全部落入实现，后续以豁免定案清单（§四）与 y.problems.md 为准。
+历史收口备忘：APP 回归模式（PL008–PL014 直干 main + 终验收制）已完结归档；一期定案要点（置顶、全屏让位、位置记忆、任务栏不隐藏、开机自启不做 [problems#4]）与二期定案已全部落入实现，后续以豁免定案清单（§四）与 y.problems.md 为准。
 
 ## 三、主题规划
 
@@ -1277,23 +1281,65 @@ PATCH001 新增面两路独立最严审零缺陷（谓词/边界/分层/锁纪�
 
 ---
 
-## 附录 PL028：气泡详情 + 白板 → 块模型（图文混排与粘贴推广）（2026-10-18 立项）
+## 附录 PL028：气泡详情 + 白板 → 块模型（图文混排与粘贴推广）（2026-10-18 立项；2026-12-06 讨论修订）
 
-> 背景：PL027 给**清单详情**落了块模型（一段一行一块 + 图块混排 + 系统 Ctrl+V 贴图 + 拖拽调序 + 域内引用计数）。用户 2026-10-18 定案：**气泡详情**与**白板**也要支持"文字 + 图片"的混排与粘贴，即把块模型推广过去。
-> 现状（表结构）：`bubbles` = `text + kind + image_file + image_hash + image_source`（**单块语义**）；`whiteboard` = 单列 `content`（单文本）；`note_blocks` = 块模型（`todo_id + sort_order + kind + text + image_hash + image_file`，仅 todo）。
-> 方案要点（**三条决策点待拍**）：
+> 背景：PL027 给**清单详情**落了块模型（一段一行一块 + 图块混排 + 系统 Ctrl+V 贴图 + 拖拽调序 + 域内引用计数）。用户 2026-10-18 定案：**气泡详情**与**白板**也要支持"文字 + 图片"的混排与粘贴，即把块模型推广过去；2026-12-06 讨论修订：**气泡捕获按块切分、详情只读；白板为可编辑块宿主；三域共用一张 `blocks` 表**。
+> 现状（修订前）：`bubbles` = `text + kind + image_file + image_hash + image_source`（**单块语义**）；`whiteboard` = 单列 `content`（单文本）；`note_blocks` = 块模型（`todo_id + sort_order + kind + text + image_hash + image_file`，仅 todo）。
+> 方案要点（2026-12-06 讨论后修订）：
 >
-> - **存储**：把 `note_blocks` 泛化为 **`blocks(owner_kind TEXT, owner_id INTEGER, sort_order, kind, text, image_hash, image_file)`**；迁移 `note_blocks` + `whiteboard.content` + `bubbles` 单块语义，迁移后 **DROP 旧列/旧表**（沿 PL027 `todos.note` 退役先例）；**域内引用计数 / 孤儿清扫 / 落盘前缀**（`note_` / `bubble_` / `board_`）按 `owner_kind` 分派
-> - **命令**：`note_blocks_*` 泛化为 `blocks_*(ownerKind, ownerId, …)`，校验单点 `validate_blocks`（沿用「至少一个文本块 / 无换行 / 总长 / 块数」四条口径）
-> - **前端**：把 `ui/src/components/DetailOverlay.vue` 内的块编辑器（拆块 / 合并 / 删除 / 粘贴 / 撤销 / 跨块框选 / 拖拽 / 自动增高，约 800 行）**抽成共享组件** `ui/src/components/BlockEditor.vue`，三宿主复用（清单详情 / 气泡详情 / 白板）
-> - **气泡列表行**：块化后行内预览口径需先定（建议"首块文本；纯图则首图缩略"）
-> - **白板**：`content` 迁块 + 复用编辑器（长度上限改块口径）
+> - **存储**：单张多态 **`blocks(owner_kind TEXT, owner_id INTEGER, sort_order, kind, text, image_hash, image_file, image_origin, source_url, deleted_at)`**；`owner_kind ∈ {note, bubble, board}`（Rust 枚举，不建 SQLite CHECK）；`bubbles` 保留 `id` / `sort_order` 作为薄壳列表（内容列退役）；`whiteboard` 表退役（`owner_kind='board'`, `owner_id=1`）；迁移 `note_blocks` + `bubbles` + `whiteboard.content`，迁移后 DROP 旧列 / 旧表；引用计数 / 孤儿清扫 / 落盘前缀（`note_` / `bubble_` / `board_`）按 owner 分派，不做跨域去重
+> - **命令**：`note_blocks_*` 泛化为 `blocks_*(ownerKind, ownerId, …)`，校验单点 `validate_blocks`（至少一个文本块 / 无换行 / 10,000 字符 / 100 块 / 末块不为图）；远端图任务与事件泛化 owner
+> - **气泡捕获 = 按块规范切**：CF_HTML 优先（段落 / 换行 → 文本块，`<img>` → 图块；`data:` 直解、http(s) 占位 + 后台下载），无有效 HTML → 位图（单图块）→ 纯文本（按段落切）；两条入口（热键 / 手动）同优先级，热键前置图检测让位给 HTML
+> - **气泡详情 = 只读块渲染**：无编辑器 / Ctrl+V / 保存链 / 撤销 / 块拖拽；支持与清单详情一致的跨块拖选、Shift 扩选、Ctrl+A、Ctrl+C（统一 `blocks_copy_selection`），图块双击开原图；Ctrl+X / Delete / Enter / Backspace 不响应
+> - **气泡列表**：预览 = 首块文本；首块为图 → 占位文案（截图按文件夹时间戳、文件图按原名）；含任意图块 → todo 同款红点角标（absolute top 4 / left 4、9px、`--danger`）；列表拖拽顺序仍走 `bubbles.sort_order` / `bubble_reorder`
+> - **白板 = 可编辑块宿主**：与清单详情同一编辑器（拆 / 合 / 删 / 粘贴 / 撤销 / 跨块框选 / 拖拽 / 自动增高），`Ctrl+S` = flush；无标题、单实例（board/1）、常驻页；空态首次打开不建行、清空保留一个空文本块
+> - **前端**：块编辑器抽成 `ui/src/components/BlockEditor.vue`，宿主 = **清单详情 + 白板**（气泡只读，不入编辑器）；本期同时把清单详情切到该组件，不留双实现
+> - **上限**：统一 10,000 字符 / 100 块；气泡原 2,000 字符上限退役
 >
-> 决策点：① **一张多态表 vs 三张平行表**（前者不重复域逻辑、后者改动面小）；② **气泡行内预览口径**（首块 / 首图缩略 / 拼接摘要）；③ **白板长度上限的块口径**（沿用 10000 字符总长？）。
+> 护栏（随 PL028.1 / .2 / .4 / .5 落）：
 >
-> 风险：**结构性重构**（存储 + 命令 + 前端三层）——单独立 PL 走 TDD + 迁移幂等 + 既有气泡/白板回归全绿；迁移须在真实库副本上验证。
+> - 存储方法统一收 `BlockOwner`，不暴露裸 owner 参数；SQL 强制 `owner_kind` + `owner_id` 双条件
+> - 复合索引 `(owner_kind, owner_id, sort_order)` + `image_file` 索引；三域隔离测试（互不改写 / 互不删除）
+> - 删除 / 清空 / 回收同事务删块；启动清扫补“owner 不存在”的孤儿
+> - reorder 校验 owner 域内全量 id；远端图任务 / 事件带 owner，前端按 owner 过滤
+> - 迁移前自动备份 `data/todo.db` 副本；迁移事务 + 幂等 + 真实库副本回归
 >
-> 状态：🚧 **已立项、待细化**（2026-10-18；三条决策点待用户拍；2026-10-18 晚细化到函数级；执行记录见 x.progress.md PL028 组）
+> 补充（2026-12-06 复核，随 PL028.1–.9 落实）：
+>
+> **捕获与回退**
+>
+> - 多块去重：整条签名 = `kind + text + image_hash` 序列；命中返回 Duplicate，反馈沿用“已捕获 / 重复捕获”。
+> - 回退：HTML >2MB / 解析失败 / 块数 >100 / 总长 >10k / 全空 / 坏图 → 先按 note 粘贴同款降级（短占位 / URL 文本），仍无法形成合法块集则整条拒绝；手动命令可见错误，热键静默。
+> - 纯文本按段落 / 换行切块（文本块禁换行）；图片-only 由规范补一个尾部空文本块。
+> - **热键捕获语义 = B（2026-12-06 定案）**：富内容（HTML / 位图）预检 → 直接捕获剪贴板；无富内容 → 合成 Ctrl+C 捕选区；覆盖“复制后直接按热键”与“选中内容按热键”两种用法。纯文本仍以选中后按热键为准（预检只认富内容），“复制纯文本后直接按热键”不保证命中。A（永远捕选区）不采用。
+>
+> **生命周期与清理**
+>
+> - `bubble_remove` / `bubble_clear` / `todo_remove` / 归档回收：同事务删 blocks + 图片；补测试。
+> - **图片引用切换与域迁移同步**：`note_blocks` 退役时切 note 图；`bubbles` 内容退役时切 bubble 图；白板接入时切 board 图——不要先泛化清扫再迁移，避免旧路径仍在用的图片被误判孤儿。
+> - 启动清扫：owner 不存在的块 / 图片一并清理。
+> - 远端图 job：owner 删除 / 清空后失败退出、事件丢弃；升级事件到达时只读详情的选区按需复位。
+>
+> **前端与 DTO**
+>
+> - 只读文本块用 `readonly` textarea，保住 `selectionStart` / caret API；跨块框选、Shift 扩选、Ctrl+A、Ctrl+C 与清单详情一致；Enter / Backspace / Delete / Ctrl+X / 粘贴 / 撤销 / 块拖拽不响应。
+> - DTO：`BubbleItem` 改 `previewText` / `hasImage`（或块 DTO）；`BubbleCaptureOutcome` / `BubbleSnapshot` / `types.ts` / `mock-invoke.ts` / `mock-command-parity` 同步。
+> - 图片：`bubble_get_image_path` / `bubble_open_image` 改按 `block_id`（或 owner + block）；图块双击开原图。
+> - 复制：详情 Ctrl+C = 选区 payload；列表双击 = 整条 payload；多图 / 文件图规则统一（CF_HTML 内联 + 首图位图；文件图是否 CF_HDROP 实现时定）。
+> - 白板：保留 `loadFailed` 禁编辑、错误行 + 重试、关窗 / 切页 flush；`Ctrl+S` 保存并退出输入；图块与软边 / 遮罩观感对齐笔记详情。
+>
+> **优化项**
+>
+> - `BlockOwner` + `BlockRepo` 收口 owner 条件与 SQL；`blocks_signature` 复用去重 / 脏标记 / 复制。
+> - 气泡列表单查询取预览：`ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY sort_order)` + `EXISTS(image)`，避免 N+1。
+> - 只读视图与编辑器共用展示子组件（文本块 / 图块 / 图片打开 / 选择层），避免两套样式漂移。
+> - 捕获单点 `ingest_clipboard_blocks(owner)`，note 粘贴与气泡捕获共用解析 / 降级。
+> - 白板保存沿用编辑器防抖 + host 层错误重试，不另造保存链。
+> - 迁移 dry-run：备份副本 + 迁移计数日志（note / bubble / board 各多少块）。
+>
+> 风险：结构性重构（存储 + 命令 + 前端三层）；**PL028.3 编辑器抽取为最高风险**（3500 行 DetailOverlay）；迁移须在真实库副本验证；气泡“只读、只可框选复制”属产品语义变化，Release 说明需明示。
+>
+> 状态：🚧 **已立项、已定案、待实施**（2026-10-18 立项；2026-12-06 讨论修订；执行记录见 x.progress.md PL028 组）
 
 ---
 
