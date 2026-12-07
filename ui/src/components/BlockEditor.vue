@@ -12,6 +12,7 @@ import type {
   PendingImageJob,
 } from "../../types";
 import { PENDING_IMAGE_TEXT } from "../../types";
+import { t } from "../i18n";
 import {
   normalizeBlocks as normalizeBlankBlocks,
   type LocalBlock,
@@ -2641,17 +2642,17 @@ defineExpose({ flush, reload, deactivate });
           v-if="!brokenKeys.includes(block._key)"
           class="note-block-img"
           :src="blockSrc(block)"
-          alt="详情图片"
+          :alt="t('block.detailImageAlt')"
           draggable="false"
           @click="onImageClick(block, $event)"
           @dblclick="openBlockImage(block)"
           @error="onBlockImageError(block)"
         />
-        <p v-else class="note-block-broken">图片文件已移动或删除</p>
+        <p v-else class="note-block-broken">{{ t("block.brokenImage") }}</p>
         <button
           class="note-block-del"
           type="button"
-          title="删除图片"
+          :title="t('block.deleteImage')"
           :disabled="disabled"
           @click.stop="deleteBlock(i)"
         >

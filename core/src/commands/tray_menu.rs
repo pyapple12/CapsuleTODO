@@ -7,6 +7,25 @@ use tauri::Manager;
 
 use super::CommandError;
 
+/// 菜单窗尺寸重设（PL029）：英文菜单比中文宽，前端按 `.tm-text` 实测宽度调用；
+/// 服务端 clamp 100–180 宽 / 146 高，异常测量不把窗口撑坏。
+#[tauri::command]
+pub fn tray_menu_resize(
+    width: f64,
+    height: f64,
+    app: tauri::AppHandle,
+) -> Result<(), CommandError> {
+    let Some(win) = app.get_webview_window("tray-menu") else {
+        return Ok(());
+    };
+    let width = width.clamp(100.0, 180.0);
+    let height = height.clamp(146.0, 146.0);
+    if let Err(err) = win.set_size(tauri::LogicalSize::new(width, height)) {
+        crate::diag::warn_diag(&format!("菜单窗尺寸重设失败：{err}"));
+    }
+    Ok(())
+}
+
 /// 菜单项动作统一分发（TrayMenu.vue 点击调用）：先收菜单窗（点项必收，原生
 /// 菜单同款），再执行动作。action 全集 = show / snap / top / exit
 #[tauri::command]

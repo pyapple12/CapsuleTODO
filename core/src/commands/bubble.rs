@@ -21,6 +21,24 @@ pub(crate) fn emit_bubble_changed(app: &AppHandle) {
     }
 }
 
+/// PL029：捕获返回的新条目预览按当前设置语言重派生（入库预览只用于上屏，
+/// 不影响块数据）；duplicate 原样返回。
+fn localize_capture_outcome(
+    outcome: BubbleCaptureOutcome,
+    ctx: &AppContext,
+) -> Result<BubbleCaptureOutcome, CommandError> {
+    let BubbleCaptureOutcome::Added { item } = outcome else {
+        return Ok(BubbleCaptureOutcome::Duplicate);
+    };
+    let locale = {
+        let settings = ctx.lock_settings()?;
+        crate::locale::resolve(&settings.language)
+    };
+    let storage = ctx.lock_storage()?;
+    let item = storage.get_bubble_with_locale(item.id, locale)?;
+    Ok(BubbleCaptureOutcome::Added { item })
+}
+
 /// 捕获结果（跨 IPC，去重）：added 携带新条目；duplicate 供前端捕获钮切换
 /// "重复捕获，无效！"占字态（热键路径静默）
 #[derive(Debug, Serialize)]
@@ -408,12 +426,14 @@ pub async fn bubble_capture(app: AppHandle) -> Result<BubbleCaptureOutcome, Comm
             .map_err(|err| CommandError::Storage(format!("图片目录解析失败：{err}")))?;
         if let Some(html) = crate::clipboard_image::read_clipboard_html() {
             if let Some((outcome, pending)) = bubble_capture_html_core(&html, &images_dir, &ctx)? {
+                let outcome = localize_capture_outcome(outcome, &ctx)?;
                 start_capture_pending(&task_app, &outcome, pending, &images_dir);
                 return Ok(outcome);
             }
         }
         if let Some(captured) = crate::clipboard_image::read_clipboard_image() {
-            return bubble_capture_image_core(&images_dir, &captured, &ctx);
+            let outcome = bubble_capture_image_core(&images_dir, &captured, &ctx)?;
+            return localize_capture_outcome(outcome, &ctx);
         }
         let text = task_app
             .clipboard()
@@ -428,13 +448,25 @@ pub async fn bubble_capture(app: AppHandle) -> Result<BubbleCaptureOutcome, Comm
 /// 气泡列表（sort_order 升序拖拽序，新捕获排头插入；预览 = 首块派生 + 含图角标）
 #[tauri::command]
 pub fn bubble_list(ctx: State<'_, AppContext>) -> Result<BubbleSnapshot, CommandError> {
-    bubble_list_core(&ctx)
+    let locale = {
+        let settings = ctx.lock_settings()?;
+        crate::locale::resolve(&settings.language)
+    };
+    bubble_list_core_with_locale(&ctx, locale)
 }
 
-/// bubble_list 核心实现：出快照（升序拖拽序；满额提醒显隐由前端本地阈值裁决）
+/// bubble_list 核心实现（默认中文，测试 / 非 UI 调用）：出快照。
 pub fn bubble_list_core(ctx: &AppContext) -> Result<BubbleSnapshot, CommandError> {
+    bubble_list_core_with_locale(ctx, crate::locale::Locale::ZhCn)
+}
+
+/// 按指定语言派生图片气泡预览（PL029）。
+pub fn bubble_list_core_with_locale(
+    ctx: &AppContext,
+    locale: crate::locale::Locale,
+) -> Result<BubbleSnapshot, CommandError> {
     let storage = ctx.lock_storage()?;
-    let items = storage.list_bubbles()?;
+    let items = storage.list_bubbles_with_locale(locale)?;
     Ok(BubbleSnapshot { items })
 }
 
@@ -909,7 +941,12 @@ mod tests {
             .expect("锁必须可用")
             .bubble_blocks(item.id)
             .expect("读块必须成功");
-        assert!(blocks.iter().any(|b| b.text == "🖼 图片"), "SVG 短占位");
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b.text == crate::storage::DEGRADED_IMAGE_TEXT),
+            "SVG 短占位"
+        );
         assert!(blocks.iter().any(|b| b.kind == BlockKind::Image));
     }
 
@@ -966,7 +1003,10 @@ mod tests {
         }];
         let rels = [Some("bubble_missing/a.png".to_string())];
         let payload = blocks::copy_payload(&blocks, &rels, &dir).expect("缺文件不中断");
-        assert!(payload.html.contains("🖼 图片"), "缺文件降级占位");
+        assert!(
+            payload.html.contains(crate::storage::DEGRADED_IMAGE_TEXT),
+            "缺文件降级占位"
+        );
         assert!(payload.first.is_none(), "无图不带图片格式");
     }
 
@@ -1015,5 +1055,46 @@ mod tests {
         assert_eq!(ids, vec![c.id, a.id, b.id]);
         assert!(bubble_reorder_core(&[a.id], &ctx).is_err());
         assert!(bubble_reorder_core(&[a.id, 99], &ctx).is_err());
+    }
+
+    #[test]
+    fn capture_outcome_preview_follows_language() {
+        let ctx = test_context();
+        {
+            let mut settings = ctx.settings.lock().expect("设置锁");
+            settings.language = "en-US".to_string();
+        }
+        let dir = temp_images_dir();
+        let outcome = bubble_capture_image_core(&dir, &screenshot_capture(fixture_png()), &ctx)
+            .expect("截图捕获必须成功");
+        let item = localize_capture_outcome(outcome, &ctx)
+            .expect("预览本地化必须成功")
+            .added_item();
+        assert!(
+            item.text.starts_with("🖼️ Screenshot"),
+            "英文截图预览，实际：{}",
+            item.text
+        );
+    }
+
+    #[test]
+    fn bubble_list_with_locale_derives_english_preview() {
+        let ctx = test_context();
+        let dir = temp_images_dir();
+        let item = bubble_capture_image_core(&dir, &screenshot_capture(fixture_png()), &ctx)
+            .expect("截图捕获必须成功")
+            .added_item();
+        let listed = bubble_list_core_with_locale(&ctx, crate::locale::Locale::EnUs)
+            .expect("英文列表必须成功");
+        assert_eq!(
+            listed.items[0].text,
+            item.text.replace("🖼️ 截图", "🖼️ Screenshot")
+        );
+        let fetched = ctx
+            .lock_storage()
+            .expect("存储锁")
+            .get_bubble_with_locale(item.id, crate::locale::Locale::EnUs)
+            .expect("英文取气泡必须成功");
+        assert!(fetched.text.starts_with("🖼️ Screenshot"));
     }
 }

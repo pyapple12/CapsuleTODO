@@ -16,6 +16,7 @@ pub mod glass_backdrop;
 pub mod hotkey;
 pub mod html_paste;
 pub mod image_fetch;
+pub mod locale;
 pub mod paths;
 pub mod settings;
 pub mod single_instance;
@@ -238,6 +239,7 @@ fn save_window_position(window: &tauri::Window, runtime: &settings::WindowSettin
                     always_on_top: runtime.always_on_top,
                     snap_to_edge: runtime.snap_to_edge,
                     theme: runtime.theme,
+                    language: runtime.language.clone(),
                 },
             ) {
                 crate::diag::warn_diag(&format!("窗口位置保存失败：{err}"));
@@ -325,6 +327,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::settings::settings_get_max_bubbles,
             commands::settings::settings_get_bubble_max_limit,
             commands::settings::settings_set_max_bubbles,
+            commands::settings::settings_get_language,
+            commands::settings::settings_set_language,
+            commands::settings::effective_language,
             commands::settings::settings_get_bubble_hotkey,
             commands::settings::settings_set_bubble_hotkey,
             commands::settings::settings_suspend_bubble_hotkey,
@@ -336,6 +341,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::settings::settings_get_theme,
             commands::settings::settings_set_theme,
             commands::tray_preview::tray_preview_resize,
+            commands::tray_menu::tray_menu_resize,
             commands::tray_menu::tray_menu_action,
             commands::tray_menu::main_hide_to_tray,
         ]);
@@ -350,16 +356,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.asset_protocol_scope()
                 .allow_directory(&images, true)
                 .map_err(|err| format!("图片目录 asset 协议注册失败：{err}"))?;
-            let window = app
-                .get_webview_window("main")
-                .expect("主窗口必须在 tauri.conf.json 中存在");
-            // 位置记忆（PL003）：有存档且未越界 → 恢复；否则默认主屏右上距边 40px
-            //（文件不存在回默认 = 白名单③；损坏 JSON 严格报错不在此列）。
-            // 设置自 builder 前加载进 AppContext（PL014.2），此处直接读运行时副本
+            // 设置自 builder 前加载进 AppContext（PL014.2），此处直接读运行时副本。
             let saved: settings::WindowSettings = match app.state::<AppContext>().lock_settings() {
                 Ok(guard) => guard.clone(), // WindowSettings 含 String 字段（热键），clone 取副本
                 Err(err) => return Err(format!("运行时设置锁中毒：{err:?}").into()),
             };
+            // PL029 首帧 C：主窗改由 Builder 创建，注入已解析 locale（零中文闪）。
+            let boot_locale = crate::locale::resolve(&saved.language).as_tag().to_string();
+            let init_script = format!("window.__CT_LOCALE__ = {boot_locale:?};");
+            let window = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("CapsuleTODO")
+            .inner_size(300.0, 400.0)
+            .resizable(false)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .skip_taskbar(true)
+            .always_on_top(false)
+            .visible(false)
+            .focused(false)
+            .initialization_script(&init_script)
+            .build()?;
             let position = match position_on_monitor(&window, saved.x, saved.y) {
                 true => PhysicalPosition::new(saved.x, saved.y),
                 false => default_position(&window)?,
@@ -387,6 +408,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // 窗口图标整定（PATCH002.59）：把 exe 内嵌多帧图标按系统尺寸取帧、双槽同设
             // ——Tauri 默认只塞 ICON_SMALL 单帧，高 DPI 下任务栏只能放大它 ⇒ 糊
             window_icon::apply_app_icon(&window);
+            // PL029：隐藏创建 → 定位 / DWM / 图标完成后再显示，避免默认位置闪。
+            if let Err(err) = window.show() {
+                return Err(format!("主窗显示失败：{err}").into());
+            }
+            if let Err(err) = window.set_focus() {
+                crate::diag::warn_diag(&format!("主窗聚焦失败：{err}"));
+            }
             // 单实例唤前守候（PATCH002.64 / FIX014.5）：第二实例双击 ⇒ 命名事件置信号 ⇒
             // 本线程把主窗唤到前台（等价旧插件回调）。**循环守候**——一次唤前后继续等待，
             // 隐藏到托盘后再次双击 exe 仍能唤出；事件未建 / 等待失败才退出（不误唤）。
@@ -405,6 +433,38 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if let Err(err) = main.set_focus() {
                         crate::diag::warn_diag(&format!("单实例唤起聚焦失败：{err}"));
+                    }
+                });
+            }
+            // PL029 系统语言守候：仅 system 模式每 30s 轮询；变化才广播。
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut last: Option<crate::locale::Locale> = None;
+                    let mut warned = false;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                        let mode = match handle.state::<AppContext>().lock_settings() {
+                            Ok(settings) => settings.language.clone(),
+                            Err(err) => {
+                                if !warned {
+                                    crate::diag::warn_diag(&format!(
+                                        "语言守候读取设置锁失败（跳过本轮）：{err:?}"
+                                    ));
+                                    warned = true;
+                                }
+                                continue;
+                            }
+                        };
+                        warned = false;
+                        let current = crate::locale::system_locale();
+                        let (next, changed) = crate::locale::should_emit(&mode, last, current);
+                        last = next;
+                        if changed {
+                            if let Err(err) = handle.emit("language-changed", current.as_tag()) {
+                                crate::diag::warn_diag(&format!("language-changed 广播失败：{err}"));
+                            }
+                        }
                     }
                 });
             }
@@ -563,6 +623,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tauri::WebviewUrl::App("index.html".into()),
                 )
                 .title("CapsuleTODO 预览")
+                .initialization_script(&init_script)
                 .position(-2000.0, -2000.0)
                 .inner_size(crate::tray::PREVIEW_WIDTH, crate::tray::PREVIEW_HEIGHT)
                 .transparent(true)
@@ -596,6 +657,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tauri::WebviewUrl::App("index.html".into()),
                 )
                 .title("CapsuleTODO 菜单")
+                .initialization_script(&init_script)
                 .position(-2000.0, -2000.0)
                 .inner_size(crate::tray::MENU_WIDTH, crate::tray::MENU_HEIGHT)
                 .transparent(true)

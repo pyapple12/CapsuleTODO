@@ -10,12 +10,15 @@ export const UI_NOTE_MAX_LEN = 10_000;
 /** 详情块数上限（PL028：与 Rust `block::MAX_BLOCKS` 同值；改一处两端同步） */
 export const UI_NOTE_MAX_BLOCKS = 100;
 
-/** 远端图下载占位文案（PL028：与 Rust `storage::PENDING_NOTE_IMAGE_TEXT` 同源，
+/** 远端图下载占位文案（PL028 / PL029：与 Rust `storage::PENDING_IMAGE_TEXT` 同源，
  * 改一处必须同步；后台成功/失败事件都按这个文本判断本地是否仍是占位） */
-export const PENDING_IMAGE_TEXT = "🖼 下载中…";
+export const PENDING_IMAGE_TEXT = "🖼 …";
 
 /** 龄期提醒档位（镜像 AgeLevel；裁决在 Rust，前端只读渲染） */
 export type AgeLevel = "None" | "Yellow" | "Red";
+
+/** 界面语言模式（PL029；与 config.json 的 language 同值） */
+export type LanguageMode = "system" | "zh-CN" | "en-US";
 
 /** 单条待办（镜像 TodoItem；PL010 三字段扩容） */
 export interface TodoItem {

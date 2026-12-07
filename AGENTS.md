@@ -29,12 +29,13 @@ npm run build          # 前端构建校验（含 vue-tsc；产物 dist/ 内嵌�
 ## 架构要点
 
 - **业务逻辑全在 Rust 侧**（项目学习目标，也是架构基线，沿系列）：Todo 状态机、持久化、业务规则全部放 core/src，前端只做展示与命令转发——禁止把业务逻辑写进 Vue 组件
-- **平台分支约定**（PL026 定案，2026-10-11）：**纯逻辑模块禁 import tauri**（`todo` / `bubble` / `whiteboard` / `snap` / `storage` / `settings` / `paths` / **`diag`**（PATCH002.62）/ **`single_instance`**（PATCH002.64）/ **`util`**——保 `cargo test` 免窗口可测）；**FFI 能力模块**（`glass_backdrop` / `hotkey` / `capture` / `clipboard_image` / `fullscreen` / **`window_icon`**（PATCH002.59））**收 Tauri 窗口类型或定义非 Windows 空桩** → **调用点零 `#[cfg]`**（平台知识集中一处）。判据：「调用点零分支」⇔「模块收窗口类型」⇔「模块 import tauri」一体三面不可拆（因 `hwnd()` 平台限定）；本族取"平台集中 + 调用点零分支"一侧（macOS/Linux 适配在即）。`tray.rs` 属**真平台分叉**（非 Windows 无托盘），保留调用点 cfg；详见 `z.plan.md` 附录 PL026
+- **平台分支约定**（PL026 定案，2026-10-11）：**纯逻辑模块禁 import tauri**（`todo` / `bubble` / `block` / `locale` / `snap` / `storage` / `settings` / `paths` / **`diag`**（PATCH002.62）/ **`single_instance`**（PATCH002.64）/ **`util`**——保 `cargo test` 免窗口可测）；**FFI 能力模块**（`glass_backdrop` / `hotkey` / `capture` / `clipboard_image` / `fullscreen` / **`window_icon`**（PATCH002.59））**收 Tauri 窗口类型或定义非 Windows 空桩** → **调用点零 `#[cfg]`**（平台知识集中一处）。判据：「调用点零分支」⇔「模块收窗口类型」⇔「模块 import tauri」一体三面不可拆（因 `hwnd()` 平台限定）；本族取"平台集中 + 调用点零分支"一侧（macOS/Linux 适配在即）。`tray.rs` 属**真平台分叉**（非 Windows 无托盘），保留调用点 cfg；详见 `z.plan.md` 附录 PL026
 - **玻璃效果**（**PATCH002.60 口径改定**，2026-10-19 用户定案）：**按需毛玻璃**——常态恒纯 alpha 透明（"清单与气泡在完全透明下观感无问题"），**板开 && 窗口聚焦时**挂 `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`（系统亚克力，实时模糊背后桌面），**收板 / 失焦立即摘回** `DWMSBT_NONE`（DWM 材质焦点绑定，不摘会退回不透明灰板）；触发由前端按 `boardOpen && (windowFocused || windowDragging)` 驱动（`commands/window.rs::set_board_backdrop`，开板延时 200ms / 收板延时 200ms / 失焦立即摘）；窗口一次性整定深色模式声明（背板基调对齐主题）+ 边框隐藏（`DWMWA_BORDER_COLOR = NONE`）；前端 30% 分态纱保留（聚焦纱退 0%，`window-focus` 事件驱动）；实现落 `core/src/glass_backdrop.rs`（DWM 属性级接入，不初始化组合引擎）。**组合栈路线实证封禁**：OS XAML Islands 与 WinAppSDK DesktopAcrylicController 的组合引擎初始化均与 WebView2 同线程互斥（渲染期 stowed exception 崩溃，先后顺序无关，二分实证元凶=组合引擎本体）——勿再尝试；AccentPolicy 老管道仍可用但明度锁死（观感劣于系统背板，已弃）。系统背板零参数（模糊强度/颜色不可调，模糊强度偏大属系统行为）。编译期 `#[cfg(target_os)]` 分支互不影响；macOS/Linux 适配延后至 Windows 版成熟后 [problems#1]
 - **运行时数据**：沿系列双落址基线——config.json 落 `configs/`、数据库与图片/日志落 `data/`（dev=项目根、release=exe 同级）；备份 = 直接拷 `configs/` + `data/`（含 `data/images/` 图片文件夹）
+- **界面语言（PL029）**：前端用户可见文案一律走 `ui/src/i18n.ts` 的 `t()`（字典 key 单一来源，组件禁止硬编码中文）；Rust 派生且上屏的文案（图片气泡预览占位）走 `core/src/locale.rs` 的 `Locale` 字典；日志 / 注释 / 诊断 / `CommandError` 文案不翻。`config.json` 的 `language` 非法值**严格报错**（不属钳制白名单）；主窗由 `core/src/lib.rs` 的 `WebviewWindowBuilder` 创建并在首帧注入 `window.__CT_LOCALE__`（配置单一来源 = `lib.rs`，`tauri.conf.json` 不再声明主窗）；系统语言守候 30s 只在 `system` 模式广播 `language-changed`
 - **storage 文件 I/O 边界（FIX017.5 登记）**：生产图片写入先**锁外准备文件**（唯一夹 + 原图 + 原子预览），锁内只写 DB / 事务；释放删除因 check+delete 必须原子而保留锁内，但改为**一次批量引用查询 + 逐夹删除**，单批文件夹数有限、每夹一次 `remove_dir_all`，属已登记的性能边界
 - **预览卡点击 = 勾选（已知设计，2026-10-20 用户同步）**：托盘悬浮预览卡里点任意一行 = **勾选清单该行**（条目进归档板 ✓），**不是**打开详情板 ✗；要开详情板走"**归档板 → 勾选退回清单 → 清单里打开**" ✓。**详情板开着时点预览行仍会归档** ✓（预览窗与浮板无互斥），因此**关板后该条不在清单里属预期** ✓ —— 不是丢数据、不是 bug，勿当缺陷修 ✗
-- **块模型（PL027 → PL028）**：清单详情 / 气泡 / 白板共用 `blocks(owner_kind, owner_id, …)` 有序块序列（text / image）——一段一行一块、文本块禁换行、至少一个文本块、单条 ≤10,000 字符 / 100 块；图块按 owner 前缀 `note_` / `bubble_` / `board_` 落盘，按内容 hash 复用、引用归零删文件；远端图先落「下载中…」占位 + `source_url`，后台任务按 block_id 原子升级；气泡捕获按块切分、详情只读（框选 / 复制同清单详情）；白板为可编辑块宿主；编辑有防抖保存 + 关板 / 切页 flush，`Ctrl+Enter`（详情）/ `Ctrl+S`（白板）
+- **块模型（PL027 → PL028）**：清单详情 / 气泡 / 白板共用 `blocks(owner_kind, owner_id, …)` 有序块序列（text / image）——一段一行一块、文本块禁换行、至少一个文本块、单条 ≤10,000 字符 / 100 块；图块按 owner 前缀 `note_` / `bubble_` / `board_` 落盘，按内容 hash 复用、引用归零删文件；远端图先落中性 `🖼 …` 占位 + `source_url`（PL029 起；旧库 `🖼 下载中…` 启动归一），后台任务按 block_id 原子升级；气泡捕获按块切分、详情只读（框选 / 复制同清单详情）；白板为可编辑块宿主；编辑有防抖保存 + 关板 / 切页 flush，`Ctrl+Enter`（详情）/ `Ctrl+S`（白板）
 
 ## 目录规划
 
@@ -57,7 +58,8 @@ core/             # Tauri 2 后端（框架文件须与 Cargo.toml 同住）
     block.rs      # 业务纯逻辑：BlockOwner / BlockKind / 块集不变量校验（PL028）
     storage.rs    # SQLite Repository（todos / bubbles 壳 / blocks 三表，参数化 SQL；PL028 多态块 CRUD + 三域迁移 + 域内引用计数/孤儿清扫 + 远端占位原子锚点）
     paths.rs      # 运行时数据双落址解析（data/ + data/images/ 图片目录 + configs/ + data/todo.log 诊断日志路径（PATCH002.62），目录自建）
-    settings.rs   # 运行时设置持久化（窗口位置 + 气泡提醒上限 max_bubbles + 气泡热键 + 置顶 always_on_top + 吸附 snap_to_edge + 主题三态 theme，JSON 原子写；上限/热键/主题越界钳制收敛此单点）
+    settings.rs   # 运行时设置持久化（窗口位置 + 气泡提醒上限 max_bubbles + 气泡热键 + 置顶 always_on_top + 吸附 snap_to_edge + 主题三态 theme + 界面语言 language，JSON 原子写；上限/主题越界钳制、语言非法严格报错收敛此单点）
+    locale.rs     # 界面语言解析（PL029：Locale 两值 + 系统语言探测 + resolve + should_emit；禁 import tauri）
     util.rs       # 通用小工具（PL027：本地时间戳 / 日期换算 / 系统默认程序打开文件——从域专属文件抽出，跨域共用；平台分叉收文件内、调用点零 cfg）
     diag.rs       # 诊断日志（PATCH002.62：log/warn_diag/console 三出口 + cfg(test) 不落盘——release GUI 子系统无控制台，失败日志落 data/todo.log）
     dev_diag.rs   # dev-only 诊断插件（FIX014.38：仅 dev-diag feature + debug 构建；release 不编译/不注册）
@@ -74,7 +76,7 @@ core/             # Tauri 2 后端（框架文件须与 Cargo.toml 同住）
     snap.rs       # 贴边吸附纯函数（PL017：四边 ±阈值过冲窗口判定，RectI32 入参 TDD；FIX020.2 按显示器工作区吸附）
     tray.rs       # 托盘（PL018-021：预览显隐四态状态机 + 单一守候线程 + 自绘菜单窗锚定/点外守候 + 菜单勾选落库）
     commands/     # Tauri 命令层（mod.rs 上下文与错误封装 / todo.rs / blocks.rs / bubble.rs / settings.rs / tray_preview.rs / tray_menu.rs / window.rs（PATCH002.60 板开合背板））
-ui/               # Vue 前端（App.vue 三页签骨架 + src/components/ 十四组件（含 BlockEditor / BubbleBlockView）+ src/composables/ 组合式 + src/styles/ 样式层 + src/dev/ 冒烟基座与 diagnostics.ts + tests/（vitest 用例，PATCH002.65）；types.ts 镜像 IPC DTO；根 vitest.config.ts）
+ui/               # Vue 前端（App.vue 三页签骨架 + src/i18n.ts 中英字典/语言入口 + src/components/ 十四组件（含 BlockEditor / BubbleBlockView）+ src/composables/ 组合式 + src/styles/ 样式层 + src/dev/ 冒烟基座与 diagnostics.ts + tests/（vitest 用例，PATCH002.65）；types.ts 镜像 IPC DTO；根 vitest.config.ts）
 scripts/          # 开发工具脚本（tauri.mjs：统一 npm run tauri / tauri:dev 的 dev-diag 参数）
 configs/          # 程序读的固定参数与用户参数（config.json 窗口位置，运行时写入，gitignore）
 data/             # 运行时数据（todo.db + images/ 图片载荷 + todo.log 诊断日志，gitignore，运行时自建）
@@ -197,7 +199,7 @@ y.problems.md     # 问题与远期改进备忘录（只增不删、编号递增
 - **路径处理**：Rust 强制使用 `std::path::Path` / `PathBuf`，禁止手拼字符串路径；运行时数据目录经配置解析，禁止硬编码机器路径；TS 使用 `path.join` / `URL`，禁止字符串拼接路径
 - **临时文件**：所有临时生成的脚本/文件必须写入项目根目录下的 `.temp/` 文件夹（gitignore），禁止散落在源码目录
 - **文件修改必须用 edit 工具**：修改既有文件（.rs/.ts/.vue/.md/.json/.toml）一律用 edit 的精确 oldString/newString 替换，禁止用 python -c 或 PowerShell 脚本做内容替换（易踩引号/缩进坑）；新建 .temp 探针脚本不受限
-- **版本双轨**：机器版本只存 `core/Cargo.toml` 的 `version`（三段式 X.Y.Z，Cargo 强制 semver，本项目单 crate 非 workspace）；对外正式文本（commit 标题、README 徽章、发布说明）一律写四段式 `VX.Y.Z.R`——前三段与 Cargo.toml 一致，第四段 R 为修订号，只随提交历史记录、不入任何配置文件（递增规则见"Commit 提交规范"）；**README 徽章与下载链接的口径分工（FIX013.6 定案，2026-10-04）**：徽章 = 代码版本，随 Cargo.toml bump 即时推进（发布前短暂超前属正常态）；下载链接 = 实际发布产物，默认在 GitHub Release 发布后更新；发版提交中也可按用户要求提前改（发布完成前短暂 404，需在提交说明中注明）；release/README.md 版本脚注 = 发布产物组成部分，随打包时点更新（本次发布件为 V0.2.5）；`tauri.conf.json` 省略 version 字段（Tauri 回落读 Cargo.toml），`package.json` 的 version 为 npm 生态必填字段、不参与发布——豁免于单一来源，不派生不注入（对齐系列项目 FIX001.25 豁免先例）
+- **版本双轨**：机器版本只存 `core/Cargo.toml` 的 `version`（三段式 X.Y.Z，Cargo 强制 semver，本项目单 crate 非 workspace）；对外正式文本（commit 标题、README 徽章、发布说明）一律写四段式 `VX.Y.Z.R`——前三段与 Cargo.toml 一致，第四段 R 为修订号，只随提交历史记录、不入任何配置文件（递增规则见"Commit 提交规范"）；**README 徽章与下载链接的口径分工（FIX013.6 定案，2026-10-04）**：徽章 = 代码版本，随 Cargo.toml bump 即时推进（发布前短暂超前属正常态）；下载链接 = 实际发布产物，默认在 GitHub Release 发布后更新；发版提交中也可按用户要求提前改（发布完成前短暂 404，需在提交说明中注明）；release/README.md 版本脚注 = 发布产物组成部分，随打包时点更新（本次发布件为 V0.2.6）；`tauri.conf.json` 省略 version 字段（Tauri 回落读 Cargo.toml），`package.json` 的 version 为 npm 生态必填字段、不参与发布——豁免于单一来源，不派生不注入（对齐系列项目 FIX001.25 豁免先例）
 - **Shell 命令**：执行命令前先检测当前 shell（`echo $SHELL` 或检查系统），本机 Windows 环境；避免使用 Linux-only 或 PowerShell-only 工具，优先跨 shell 兼容命令
 - **PowerShell 中文编码**：bash 工具的 pwsh 会话带 `-NoProfile`，不加载 `$PROFILE`，输出中文前必须先设置编码：`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;`
 - **Git 操作**：未经用户明确要求，不得擅自执行 `git add`、`git commit` 或任何其他 Git 写操作
@@ -221,20 +223,20 @@ y.problems.md     # 问题与远期改进备忘录（只增不删、编号递增
 
 ### 命名与口径
 
-- **tag**：`v<X.Y.Z>`（三段式，如 `v0.2.5`）；annotated tag。
+- **tag**：`v<X.Y.Z>`（三段式，如 `v0.2.6`）；annotated tag。
 - **Release 标题**：读取 `release/notes/v<X.Y.Z>.title.txt`，单行 `CapsuleTODO V<X.Y.Z> —— <主功能摘要>`；不得写四段 R。
 - **Release 正文**：读取 `release/notes/v<X.Y.Z>.md`；中英双语，先整段中文、再整段英文；**不得含 H1**，从 `## 🚀 更新内容` 开始，避免与 Release 页面标题重复。
 - **资产名**：`CapsuleTODO_v<X.Y.Z>_win_x64.zip`；zip 内仅 `capsule-todo.exe` + `README.md`，根目录平铺，不带 `configs/`、`data/`。
 - **Release 正文结构**：🚀 更新内容（✨ 新特性 / 🛠️ 优化 / 🐛 修复 / 📝 说明）+ 对应英文段；「修复」从 `git diff <上个tag>..HEAD` 全量提取，每条一句话；没有的小节直接删掉，不留空标题。
 - **README 双口径**（沿版本双轨）：徽章 = 代码版本（随 `Cargo.toml` 即时推进）；下载链接 = 实际发布产物。默认严格双轨——Release 成功后再改链接；若提前改，必须在提交说明中注明预期短暂 404。
-- **版本双轨**：`core/Cargo.toml` 只存三段 `0.2.5`；提交标题与对外文本用四段 `V0.2.5.1`（R=1）；tag 用三段 `v0.2.5`。
+- **版本双轨**：`core/Cargo.toml` 只存三段 `0.2.6`；提交标题与对外文本用四段 `V0.2.6.1`（R=1）；tag 用三段 `v0.2.6`。
 
 ### Release 输入文件写法
 
 每次发版新增两个入库文件：
 
 - `release/notes/v<X.Y.Z>.title.txt`：单行标题，例如
-  `CapsuleTODO V0.2.5 —— 气泡与白板图文块模型`
+  `CapsuleTODO V0.2.6 —— 中英双语与语言设置`
 - `release/notes/v<X.Y.Z>.md`：Release 正文，中英双语，**不得含 H1**，中文段示例：
 
 ```markdown
@@ -350,7 +352,7 @@ y.problems.md     # 问题与远期改进备忘录（只增不删、编号递增
 - **关闭时设置锁中毒跳过保存**（FIX003.8 登记，2026-09-28）：场景——CloseRequested 时 AppContext.settings 锁中毒（持锁线程 panic 后遗症）；降级行为——跳过位置与上限保存落日志（锁中毒 Debug 串），关闭照常进行，磁盘现值不动；理由——以默认值透传保存会静默覆盖用户已存 max_bubbles（数据回退），跳过的代价（位置回默认位）小于覆盖真实设置。
 - **config.json 气泡热键非法静默回默认**（PL015.2 登记，2026-09-30）：场景——用户手改 config.json 的 bubble_hotkey 字段为解析器不认的组合；降级行为——加载点 hotkey::parse 失败静默回默认 Ctrl+Alt+C 落日志，不报错不崩；理由——配置非法不该崩常驻应用，与 max_bubbles 越界钳制同规（读写路径同源规范化）。
 - **气泡热键解析/注册失败不阻断启动**（PL015.5 登记，2026-09-30；FIX013.11 扩围并发接管变体，A013 补登记 2026-10-04）：场景——启动时热键 parse 失败或 RegisterHotKey 失败（组合被其它程序占用）；降级行为——落日志继续启动，快捷键不可用但其余功能不受影响；设置板改热键重注册失败则回滚旧热键落库并红字提示（可见回退）；**并发变体（FIX010.6 行为面）**——回滚前复核当前落库值，被后发轮接管（代际失配致本线线程自灭）则放弃回滚落库（保守不动作，磁盘现值不动），锁再失败同样保守放弃；理由——热键是增强入口，缺失不伤主流程，占用属环境冲突应显形于设置板而非崩溃，放弃回滚防旧值覆盖后发轮已落库新值。
-- **关窗时白板 flush 失败仍关闭**（FIX004.19 登记，2026-09-30）：场景——关窗请求触发前端白板强制落库（T 腿 onCloseRequested → flush）时 whiteboard_save 失败（库锁/IO），或 webview 卡死致 T 腿事件不可达；降级行为——错误落日志（flush 内部置错误行），窗口照常销毁（≤800ms 防抖尾巴丢失），Rust R3 腿 600ms 超时强关独立兜底（T+R3 双腿，探针实测 .temp/close-probe/）；理由——退出意图优先，沿"位置保存失败不阻断关闭"（PL003.4）先例，尾巴丢失代价小于把用户困在关不上的应用里。
+- **关窗时白板 flush 失败仍关闭**（FIX004.19 登记，2026-09-30）：场景——关窗请求触发前端白板强制落库（T 腿 onCloseRequested → flush）时 `blocks_save`（board 域；原 `whiteboard_save` 已随 PL028 块模型更名）失败（库锁/IO），或 webview 卡死致 T 腿事件不可达；降级行为——错误落日志（flush 内部置错误行），窗口照常销毁（≤800ms 防抖尾巴丢失），Rust R3 腿 600ms 超时强关独立兜底（T+R3 双腿，探针实测 .temp/close-probe/）；理由——退出意图优先，沿"位置保存失败不阻断关闭"（PL003.4）先例，尾巴丢失代价小于把用户困在关不上的应用里。
 - **守候线程 WATCH 锁中毒恢复取值**（FIX005.14 登记，2026-10-01；FIX009.11 扩围）：场景——预览显隐守候线程或托盘事件处理持 WATCH 锁 panic（锁中毒后遗症），及热键线程对 ON_HOTKEY 回调锁的写入（set_on_hotkey）与读取（消息循环回调分发）遇锁中毒；降级行为——`into_inner` 恢复取值继续跑（内部数据 panic 前已完整写入，不丢弃；ON_HOTKEY 回调仅 spawn 期写入一次，毒化前后值等价），状态机下一拍自愈；理由——显隐守候与热键分发是常驻增强层，锁中毒不该挂死托盘交互与热键响应，沿"焦点联动材质切换失败维持前态"（PL001.3）同款恢复式先例。
 - **托盘菜单读设置锁失败按默认关**（FIX005.14 登记，2026-10-01；V0.2.0.0 缺省改关后回退值与措辞同步——原"按默认开取 true"）：场景——tray.rs snap_current/top_current 读 AppContext.settings 锁失败（中毒）；降级行为——静默取 false（缺省关）继续勾选翻转，下次事实源读取纠正；理由——托盘构建缺省语义即 serde default（V0.2.0.0 起为关），错读只影响一次取反方向且自愈，与"设置文件越界 max_bubbles 静默钳制"（FIX003.8）同规。
 - **吸附动作读设置锁失败跳过吸附**（FIX006.14 登记，2026-10-02）：场景——lib.rs snap_if_needed 读 AppContext.settings 锁失败（中毒）判 snap_to_edge；降级行为——回 false 跳过本轮吸附落日志，下轮 Moved 重试自愈；理由——与上方 snap_current 回 false 方向一致（V0.2.0.0 缺省改关后两侧同为保守不动作），此处 false 只影响"是否吸附"这一动作，snap_current 的 false 只影响勾选框显示（与缺省一致），两侧均为自愈面且互不污染对方语义。

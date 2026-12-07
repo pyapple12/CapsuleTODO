@@ -15,19 +15,7 @@
         "enable": true
       }
     },
-    "windows": [
-      {
-        "title": "CapsuleTODO",
-        "width": 300,
-        "height": 400,
-        "resizable": false,
-        "transparent": true,
-        "decorations": false,
-        "shadow": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": true
-      }
-    ]
+    "windows": []
   },
   "bundle": {
     "active": true,

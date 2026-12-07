@@ -27,6 +27,86 @@ pub fn settings_get_bubble_max_limit() -> Result<u32, CommandError> {
     Ok(MAX_BUBBLES_LIMIT)
 }
 
+/// 读取界面语言模式（PL029）：返回 `system` / `zh-CN` / `en-US` 原始模式，
+/// 不是解析后的 tag；解析由 `effective_language` / 前端负责。
+#[tauri::command]
+pub fn settings_get_language(ctx: State<'_, AppContext>) -> Result<String, CommandError> {
+    settings_get_language_core(&ctx)
+}
+
+/// settings_get_language 核心实现：读运行时设置副本
+pub fn settings_get_language_core(ctx: &AppContext) -> Result<String, CommandError> {
+    Ok(ctx.lock_settings()?.language.clone())
+}
+
+/// 语言变化纯判据（PL029）：只有模式变化才广播，便于单测。
+pub fn language_changed(old: &str, new: &str) -> bool {
+    old != new
+}
+
+/// 写入界面语言模式（PL029）：校验三值 → 副本落盘成功 → 回写运行时 →
+/// 仅变化时广播 `language-changed`（载荷 = 解析后的 BCP-47 tag）。
+#[tauri::command]
+pub fn settings_set_language(
+    mode: String,
+    app: tauri::AppHandle,
+    ctx: State<'_, AppContext>,
+) -> Result<(), CommandError> {
+    let path = settings_path_or_err()?;
+    let changed = settings_set_language_core(&mode, &path, &ctx)?;
+    if changed {
+        emit_language_changed(&app, &ctx);
+    }
+    Ok(())
+}
+
+/// settings_set_language 核心实现（PL029）：非法模式严格拒绝，合法值副本落盘
+/// 成功后才回写；返回是否发生模式变化。
+pub fn settings_set_language_core(
+    mode: &str,
+    path: &std::path::Path,
+    ctx: &AppContext,
+) -> Result<bool, CommandError> {
+    if !crate::settings::is_valid_language(mode) {
+        return Err(CommandError::InvalidLanguage(format!(
+            "界面语言非法：{mode}（应为 system / zh-CN / en-US）"
+        )));
+    }
+    let mut settings = ctx.lock_settings()?;
+    let changed = language_changed(&settings.language, mode);
+    let mut next = settings.clone();
+    next.language = mode.to_string();
+    crate::settings::save(path, &next).map_err(CommandError::from)?;
+    *settings = next;
+    Ok(changed)
+}
+
+/// 解析界面语言（PL029）：`system` 走系统解析，显式值原样返回；非法严格报错。
+#[tauri::command]
+pub fn effective_language(mode: String) -> Result<String, CommandError> {
+    if crate::settings::is_valid_language(&mode) {
+        Ok(crate::locale::resolve(&mode).as_tag().to_string())
+    } else {
+        Err(CommandError::InvalidLanguage(format!(
+            "界面语言非法：{mode}（应为 system / zh-CN / en-US）"
+        )))
+    }
+}
+
+/// 广播界面语言（PL029）：载荷 = 已解析的 BCP-47 tag；锁中毒只落日志跳过。
+pub(crate) fn emit_language_changed(app: &tauri::AppHandle, ctx: &AppContext) {
+    let tag = match ctx.lock_settings() {
+        Ok(settings) => crate::locale::resolve(&settings.language).as_tag(),
+        Err(err) => {
+            crate::diag::warn_diag(&format!("language-changed 读取失败（跳过广播）：{err:?}"));
+            return;
+        }
+    };
+    if let Err(err) = app.emit("language-changed", tag) {
+        crate::diag::warn_diag(&format!("language-changed 广播失败：{err}"));
+    }
+}
+
 /// settings_get_max_bubbles 核心实现：读运行时设置副本
 pub fn settings_get_max_bubbles_core(ctx: &AppContext) -> Result<u32, CommandError> {
     let settings = ctx.lock_settings()?;
@@ -378,6 +458,64 @@ mod tests {
             storage: Mutex::new(Storage::open_in_memory().expect("内存库必须可开")),
             settings: Mutex::new(crate::settings::WindowSettings::default()),
         }
+    }
+
+    #[test]
+    fn language_defaults_to_system_and_set_persists() {
+        let ctx = test_context();
+        assert_eq!(
+            settings_get_language_core(&ctx).expect("读必须成功"),
+            "system"
+        );
+        let tmp = std::env::temp_dir().join(format!(
+            "capsule-settings-language-{}.json",
+            std::process::id()
+        ));
+        let changed = settings_set_language_core("en-US", &tmp, &ctx).expect("写必须成功");
+        assert!(changed);
+        assert!(!settings_set_language_core("en-US", &tmp, &ctx).expect("重复写必须成功"));
+        assert_eq!(ctx.lock_settings().expect("锁").language, "en-US");
+        let loaded = crate::settings::load(&tmp)
+            .expect("读取必须成功")
+            .expect("文件必须存在");
+        assert_eq!(loaded.language, "en-US");
+        std::fs::remove_file(&tmp).expect("清理必须成功");
+    }
+
+    #[test]
+    fn language_invalid_is_rejected() {
+        let ctx = test_context();
+        let tmp = std::env::temp_dir().join(format!(
+            "capsule-settings-language-bad-{}.json",
+            std::process::id()
+        ));
+        let err = settings_set_language_core("fr-FR", &tmp, &ctx).expect_err("非法语言必须拒绝");
+        assert!(matches!(err, CommandError::InvalidLanguage(_)));
+        assert_eq!(ctx.lock_settings().expect("锁").language, "system");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn effective_language_resolves_and_rejects() {
+        assert_eq!(effective_language("zh-CN".into()).expect("zh"), "zh-CN");
+        assert_eq!(effective_language("en-US".into()).expect("en"), "en-US");
+        assert!(matches!(
+            effective_language("fr-FR".into()),
+            Err(CommandError::InvalidLanguage(_))
+        ));
+        assert!(matches!(
+            effective_language("system".into())
+                .expect("system")
+                .as_str(),
+            "zh-CN" | "en-US"
+        ));
+    }
+
+    #[test]
+    fn language_changed_compares_modes() {
+        assert!(!language_changed("system", "system"));
+        assert!(language_changed("system", "en-US"));
     }
 
     #[test]

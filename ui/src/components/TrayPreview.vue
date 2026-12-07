@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import type { TodoView } from "../../types";
+import { applyLocaleTag, initLanguage, t, type LanguageMode } from "../i18n";
 
 // ===== 托盘悬浮预览（PL018.4）：独立 tray-preview 窗的根组件——未完成待办前五
 // 条最简展示（状态点 + 文本，点行切换）。显隐由 Rust 守候线程光标轮询判定，
@@ -13,6 +14,7 @@ import type { TodoView } from "../../types";
 
 const todos = ref<TodoView[]>([]);
 let unlistenTodoChanged: UnlistenFn | undefined;
+let unlistenLanguage: UnlistenFn | undefined;
 /** 勾选动画中的条目 id（用户定案：方形勾选框 + 画勾动画，播完行才消失落库） */
 const animatingId = ref<number | null>(null);
 const CHECK_ANIM_MS = 380;
@@ -28,21 +30,19 @@ function onRowClick(t: TodoView): void {
   }, CHECK_ANIM_MS);
 }
 
-/** 高度随内容实时缩放（用户定案恢复：DWM 圆角切掉闪帧直角后观感代价可接受）。
- * 走 Rust 命令（JS setSize 需 ACL allow-set-size 会静默拒绝） */
-watch(
-  todos,
-  async () => {
-    await nextTick();
-    try {
-      const listH = document.querySelector(".tp-list")?.getBoundingClientRect().height ?? 164;
-      await invoke("tray_preview_resize", { height: Math.ceil(listH) + 18 });
-    } catch (err) {
-      console.error("预览窗高度调整失败", err);
-    }
-  },
-  { deep: true },
-);
+/** 按当前列表高度重设预览窗（Rust 命令，JS setSize 需 ACL）。 */
+async function refreshHeight(): Promise<void> {
+  await nextTick();
+  try {
+    const listH = document.querySelector(".tp-list")?.getBoundingClientRect().height ?? 164;
+    await invoke("tray_preview_resize", { height: Math.ceil(listH) + 18 });
+  } catch (err) {
+    console.error("预览窗高度调整失败", err);
+  }
+}
+
+/** 高度随内容实时缩放（用户定案恢复：DWM 圆角切掉闪帧直角后观感代价可接受）。 */
+watch(todos, () => void refreshHeight(), { deep: true });
 
 /** 拉取未完成前五条（过滤已完成——用户定案不列已完成） */
 async function refresh(): Promise<void> {
@@ -78,6 +78,20 @@ onMounted(async () => {
     root.style.height = "100%";
     root.style.background = "transparent";
   }
+  // 语言广播（PL029）：先注册再拉设置；切换后重测高度。
+  unlistenLanguage = await listen<string>("language-changed", (event) => {
+    applyLocaleTag(event.payload);
+    void nextTick(() => refreshHeight());
+  }).catch((err) => {
+    console.error("language-changed 监听注册失败", err);
+    return undefined;
+  });
+  try {
+    const mode = await invoke<LanguageMode>("settings_get_language");
+    await initLanguage(mode);
+  } catch (err) {
+    console.error("settings_get_language 拉取失败（保持注入 locale）", err);
+  }
   await refresh();
   // 主窗改动（新增/勾选/归档）→ 预览列表同步
   // 广播载荷 = 发起窗 label（FIX006.1）：预览窗发起的勾选早退（自刷新已有），
@@ -94,6 +108,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlistenTodoChanged?.();
+  unlistenLanguage?.();
 });
 </script>
 
@@ -108,7 +123,7 @@ onUnmounted(() => {
         </span>
         <span class="tp-text">{{ t.text }}</span>
       </li>
-      <li v-if="todos.length === 0" class="tp-empty">暂无待办</li>
+      <li v-if="todos.length === 0" class="tp-empty">{{ t("trayPreview.empty") }}</li>
     </ul>
   </div>
 </template>

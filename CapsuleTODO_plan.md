@@ -1,7 +1,7 @@
 # CapsuleTODO — 项目计划书
 
 > 玻璃质感的桌面 Todo 看板：固定在桌面、以玻璃为基底，只呈现 Todo 清单供用户勾选。Tauri 2 + Rust，技术栈沿 CapsulePulse。
-> 文档状态：2026-12-07 按 V0.2.5 现状回写（一期 / 二期已收口；PL028 气泡与白板块模型已完成并随 v0.2.5 发布；三期 AI 暂缓仅记录；多语言化见 `z.plan.md` §二）。
+> 文档状态：2026-12-07 按 V0.2.6 发布现状回写（一期 / 二期已收口；PL028 气泡与白板块模型已完成并随 v0.2.5 发布；多语言化 PL029 已完成并随 V0.2.6 发布；三期 AI 暂缓仅记录；跨平台适配暂缓）。
 
 ## 1. 项目概述
 
@@ -10,7 +10,7 @@ CapsuleTODO 是一款固定在桌面上的玻璃 Todo 小程序：
 - **核心交互**：玻璃板上的 Todo 清单，随手查看随手勾选（一期全量目标）
 - **固定桌面**：常驻桌面一隅，不占注意力、随用随走
 - **玻璃基底**：沿系列玻璃材质（常态透明、板开且聚焦时按需真磨砂），深浅色自适应
-- **分期演进**：一期清单闭环、二期临时剪贴板（气泡 + 白板）均已收口；三期 AI 规范内容暂缓、仅记录待细化
+- **分期演进**：一期清单闭环、二期临时剪贴板（气泡 + 白板）均已收口；多语言化（PL029，中英双语）已完成并随 V0.2.6 发布；后续以跨平台适配为方向；三期 AI 规范暂缓、仅记录
 
 系列定位：同作者当前三个桌面项目——CapsulePulse（记录时间）、**CapsuleTODO（桌面清单）**、AccelWorld（天穹时钟）。
 
@@ -96,10 +96,11 @@ CapsuleTODO/
 │   ├── capabilities/       # ACL 权限
 │   ├── icons/              # 应用图标
 │   ├── tests/              # 集成测试（真实库探针 / 迁移 / 图标）
-│   └── src/                # 业务模块（todo / bubble / whiteboard / storage / settings /
+│   └── src/                # 业务模块（todo / bubble / block / locale / storage / settings /
 │                           #   hotkey / tray / snap / glass_backdrop / util / diag 等）
 │       └── commands/       # Tauri 命令层
 ├── ui/                     # Vue 前端（只做展示）
+│   ├── src/i18n.ts         # 中英字典与语言入口（t / applyLocale / 首帧注入）
 │   ├── src/components/     # 三页签 + 各浮板组件
 │   ├── src/composables/    # 组合式逻辑
 │   ├── src/styles/         # 样式层
@@ -140,6 +141,10 @@ CapsuleTODO/
 ### 三期 — AI 规范（仅记录，暂缓不细化）
 
 - 接入 AI，规范 Todo 与临时内容（至 V0.2.5 仍未推进，保持记录）
+
+### 多语言化 — 中英双语（PL029，✅ 已完成，随 V0.2.6 发布）
+
+- 中英双语（zh-CN / en-US）+ 设置板语言三态（System / 中文 / EN）；主窗 / 托盘菜单 / 托盘预览即时切换；首帧由 Rust `initialization_script` 注入（零中文闪）；`system` 模式 30s 守候系统语言变化；图片气泡预览与下载中占位由后端按语言派生；详见 `z.plan.md` 附录 PL029 与 `x.progress.md` PL029 组。
 
 ## 7. 时间预估
 

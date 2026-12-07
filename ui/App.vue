@@ -24,6 +24,7 @@ import { syncHints } from "./src/composables/useBoardRead";
 import { latestOnly } from "./src/composables/latestOnly";
 import { boardOpen } from "./src/composables/useVeils";
 import { isEffectivelyFocused } from "./src/composables/focusState";
+import { applyLocaleTag, initLanguage, setLanguageMode, t, type LanguageMode } from "./src/i18n";
 
 const titleEl = ref<HTMLHeadingElement | null>(null);
 const topbarEl = ref<HTMLElement | null>(null);
@@ -63,6 +64,8 @@ let unlistenBubbleChanged: UnlistenFn | undefined;
 let unlistenTodoChanged: UnlistenFn | undefined;
 // 窗口偏好回显句柄（PL021）：托盘菜单切开关广播 prefs-changed → 设置板同步
 let unlistenPrefsChanged: UnlistenFn | undefined;
+// 界面语言广播句柄（PL029）：系统守候 / 设置保存后三窗同步
+let unlistenLanguage: UnlistenFn | undefined;
 const whiteboardRef = ref<InstanceType<typeof WhiteboardView> | null>(null);
 
 // 二期三页签（PL004）：清单（一期功能）/ 气泡（临时剪贴板）/ 白板（临时草稿）
@@ -88,9 +91,9 @@ async function refreshBadge(): Promise<void> {
  * computed 保持徽章计数响应式——静态数组写 badgeCount: bubbleCount.value 是一次性
  * 快照，ref 更新后不回写（实测徽章不显示的根因） */
 const tabDefs = computed(() => [
-  { key: "todos", label: "清单" },
-  { key: "bubbles", label: "气泡", badgeCount: bubbleCount.value },
-  { key: "whiteboard", label: "白板" },
+  { key: "todos", label: t("app.tab.todos") },
+  { key: "bubbles", label: t("app.tab.bubbles"), badgeCount: bubbleCount.value },
+  { key: "whiteboard", label: t("app.tab.board") },
 ]);
 
 /** TabKey 兼容 TabsBar 字符串 key（v-model 回写收敛回三键类型） */
@@ -271,6 +274,56 @@ const alwaysOnTop = ref(false);
 const snapToEdge = ref(false);
 // 主题三态（FIX013.2 持久化：0 跟随/1 浅/2 暗），设置板切档落库
 const theme = ref(0);
+// 界面语言模式（PL029）：system / zh-CN / en-US；初值 system，命令成功后覆盖
+const language = ref<LanguageMode>("system");
+const languageError = ref("");
+let languageErrorTimer: number | undefined;
+
+/** 语言错误短提示：10s 自隐，只上屏固定短句。 */
+function showLanguageError(): void {
+  languageError.value = t("settings.languageFail");
+  window.clearTimeout(languageErrorTimer);
+  languageErrorTimer = window.setTimeout(() => {
+    languageError.value = "";
+  }, 10_000);
+}
+
+/** 拉取语言模式并应用（失败保持 system / 注入 locale，不阻断启动）。 */
+async function refreshLanguage(): Promise<void> {
+  try {
+    const mode = await invoke<string>("settings_get_language");
+    language.value = mode === "zh-CN" || mode === "en-US" ? mode : "system";
+  } catch (err) {
+    console.error("settings_get_language 拉取失败", err);
+    language.value = "system";
+  }
+  try {
+    await initLanguage(language.value);
+  } catch (err) {
+    console.error("initLanguage 失败，保持当前语言", err);
+  }
+}
+
+/** 设置板切换语言：先落库；保存失败回弹，保存成功但应用失败不回滚 config。 */
+async function onLanguageChange(next: LanguageMode): Promise<void> {
+  const previous = language.value;
+  languageError.value = "";
+  try {
+    await invoke("settings_set_language", { mode: next });
+  } catch (err) {
+    console.error("settings_set_language 保存失败", err);
+    language.value = previous;
+    showLanguageError();
+    return;
+  }
+  language.value = next;
+  try {
+    await setLanguageMode(next);
+  } catch (err) {
+    console.error("setLanguageMode 应用失败（配置已保存，下次启动生效）", err);
+    showLanguageError();
+  }
+}
 
 /** 拉取气泡提醒上限（启动时初始化；失败保持默认 5） */
 async function refreshMaxBubbles(): Promise<void> {
@@ -463,6 +516,13 @@ onMounted(async () => {
     console.error("prefs-changed 监听注册失败", err);
     return undefined;
   });
+  // 界面语言广播（PL029）：系统守候 / 设置保存后同步；非法 payload 由 i18n 单点忽略
+  unlistenLanguage = await listen<string>("language-changed", (event) => {
+    applyLocaleTag(event.payload);
+  }).catch((err) => {
+    console.error("language-changed 监听注册失败", err);
+    return undefined;
+  });
   getCurrentWindow()
     .isFocused()
     .then((focused) => {
@@ -489,6 +549,7 @@ onMounted(async () => {
   await refreshArchive();
   await refreshMaxBubbles();
   await refreshWindowPrefs();
+  await refreshLanguage();
   // 标题粒子化（design text-particles.js 移植）：reduced-motion 下不初始化回退静态文字
   if (titleEl.value) {
     titleFX.value = initTitleParticles(titleEl.value);
@@ -510,7 +571,9 @@ onUnmounted(() => {
   unlistenBubbleChanged?.();
   unlistenTodoChanged?.();
   unlistenPrefsChanged?.();
+  unlistenLanguage?.();
   unlistenDragEnd?.();
+  window.clearTimeout(languageErrorTimer);
   window.clearTimeout(dragSafetyTimer);
   window.clearTimeout(backdropOnTimer);
   window.clearTimeout(backdropOffTimer);
@@ -566,6 +629,9 @@ onUnmounted(() => {
       v-model:always-on-top="alwaysOnTop"
       v-model:snap-to-edge="snapToEdge"
       v-model:theme="theme"
+      :language="language"
+      :language-error="languageError"
+      @update:language="onLanguageChange"
       @opened="onSettingsOpened"
       @theme-changed="titleFX?.refresh()"
     />

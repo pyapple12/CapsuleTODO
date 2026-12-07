@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { t, type MessageKey } from "../i18n";
 import type {
   BlockInput,
   BlockView,
@@ -33,7 +34,8 @@ const props = withDefaults(
 
 const editor = ref<InstanceType<typeof BlockEditor> | null>(null);
 const boardEl = ref<HTMLElement | null>(null);
-const error = ref("");
+const errorKey = ref<MessageKey | null>(null);
+const error = computed(() => (errorKey.value ? t(errorKey.value) : ""));
 const loadFailed = ref(false); // 载入失败态：禁编辑防"空白覆盖旧草稿"（FIX004.19）
 let retryTimer = 0;
 let glassBar: { sync: () => void; destroy: () => void } | null = null;
@@ -52,7 +54,7 @@ function scheduleRetry(kind: "load" | "save"): void {
 /** 载入成功：解除禁编辑并清错误（编辑器已完成块装载） */
 function onLoadOk(): void {
   loadFailed.value = false;
-  error.value = "";
+  errorKey.value = null;
   window.clearTimeout(retryTimer);
   retryTimer = 0;
   void nextTick(() => {
@@ -65,20 +67,20 @@ function onLoadOk(): void {
 function onLoadError(err: unknown): void {
   console.error("白板块拉取失败", err);
   loadFailed.value = true;
-  error.value = "白板加载失败";
+  errorKey.value = "whiteboard.loadFail";
   scheduleRetry("load");
 }
 
 /** 保存失败：错误短句 + 10s 自动重试（内容不锁，编辑器继续可写） */
 function onSaveError(err: unknown): void {
   console.error("白板块保存失败", err);
-  error.value = "白板保存失败";
+  errorKey.value = "whiteboard.saveFail";
   scheduleRetry("save");
 }
 
 /** 保存成功：清错误与重试拍子（保留编辑器内部自动保存链） */
 function onSaveOk(): void {
-  error.value = "";
+  errorKey.value = null;
   window.clearTimeout(retryTimer);
   retryTimer = 0;
 }
@@ -213,7 +215,7 @@ onUnmounted(() => {
           :owner-id="BOARD_OWNER_ID"
           :active="active"
           :disabled="loadFailed"
-          placeholder="随手记点什么…"
+          :placeholder="t('whiteboard.placeholder')"
           :load="loadBoardBlocks"
           :save="saveBoardBlocks"
           :copy-selection="copyBoardSelection"

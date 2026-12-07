@@ -57,6 +57,8 @@ pub enum CommandError {
     Window(String),
     /// 全局热键解析/注册失败（PL015），承载错误说明
     Hotkey(String),
+    /// 界面语言非法（PL029：system / zh-CN / en-US 之外）
+    InvalidLanguage(String),
     /// 共享锁中毒（持锁线程 panic 后遗症，不可恢复）
     Poisoned,
 }
@@ -72,7 +74,8 @@ impl serde::Serialize for CommandError {
             | CommandError::Bubble(msg)
             | CommandError::Settings(msg)
             | CommandError::Window(msg)
-            | CommandError::Hotkey(msg) => serializer.serialize_str(msg),
+            | CommandError::Hotkey(msg)
+            | CommandError::InvalidLanguage(msg) => serializer.serialize_str(msg),
             CommandError::Poisoned => serializer.serialize_str("共享锁中毒"),
         }
     }
@@ -87,7 +90,8 @@ impl std::fmt::Display for CommandError {
             | CommandError::Bubble(msg)
             | CommandError::Settings(msg)
             | CommandError::Window(msg)
-            | CommandError::Hotkey(msg) => write!(f, "{msg}"),
+            | CommandError::Hotkey(msg)
+            | CommandError::InvalidLanguage(msg) => write!(f, "{msg}"),
             CommandError::Poisoned => write!(f, "共享锁中毒"),
         }
     }
@@ -186,6 +190,12 @@ mod tests {
             ))
             .expect("序列化必须成功"),
             "\"气泡内容过长（上限 2000 字符）\""
+        );
+        // PL029 补：界面语言新增 InvalidLanguage 变体纳入契约锁死
+        assert_eq!(
+            serde_json::to_string(&CommandError::InvalidLanguage("界面语言非法：fr-FR".into()))
+                .expect("序列化必须成功"),
+            "\"界面语言非法：fr-FR\""
         );
     }
 }

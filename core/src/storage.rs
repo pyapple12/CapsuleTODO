@@ -19,6 +19,7 @@ use thiserror::Error;
 
 use crate::block::{Block, BlockKind, BlockOwner, BOARD_OWNER_ID};
 use crate::bubble::{image_placeholder, BubbleItem, BubbleKind};
+use crate::locale::Locale;
 use crate::todo::TodoItem;
 
 // FIX017.5 / N-3：测试专用引用查询计数（线程本地，避免并行测试串扰）。
@@ -37,12 +38,16 @@ fn note_ref_query_calls() -> usize {
     NOTE_REF_QUERY_CALLS.with(std::cell::Cell::get)
 }
 
-/// 远端图下载占位文案（PATCH002.76 / PL028 三域共用）：与前端 `BlockEditor.vue` 的
-/// `PENDING_IMAGE_TEXT` 同源——**改一处必须同步**。占位块是文本块，原 URL 存
-/// `blocks.source_url`；成功后原位升格图块，失败/启动清扫时换成 URL 文本。
-pub const PENDING_IMAGE_TEXT: &str = "🖼 下载中…";
-/// FIX018.6：启动降级时无 source_url 的孤儿占位使用的短文本（不再伪装“下载中”）。
-pub const DEGRADED_IMAGE_TEXT: &str = "🖼 图片";
+/// 远端图下载占位文案（PATCH002.76 / PL028 三域共用 / PL029 中性）：与前端
+/// `ui/types.ts` 的 `PENDING_IMAGE_TEXT` 同源——**改一处必须同步**。占位块是文本块，
+/// 原 URL 存 `blocks.source_url`；成功后原位升格图块，失败/启动清扫时换成 URL 文本。
+pub const PENDING_IMAGE_TEXT: &str = "🖼 …";
+/// FIX018.6：启动降级时无 source_url 的孤儿占位使用的短文本（PL029 中性）。
+pub const DEGRADED_IMAGE_TEXT: &str = "🖼";
+/// PL029 旧占位（仅启动迁移使用）。
+const LEGACY_PENDING_IMAGE_TEXT: &str = "🖼 下载中…";
+/// PL029 旧失败占位（仅启动迁移使用）。
+const LEGACY_DEGRADED_IMAGE_TEXT: &str = "🖼 图片";
 
 /// 纯文本按行拆块（PL028 迁移与气泡纯文本捕获共用）：剥 `\r`；前导空行丢弃、
 /// 连续空行合并（沿 PL027 note 迁移口径）；超出块数上限的余量并到最后一块（空格
@@ -695,6 +700,14 @@ impl Storage {
         conn.busy_timeout(std::time::Duration::from_millis(0))?;
         let storage = Self { conn, now };
         storage.init_with_images(images_dir)?;
+        // PL029：旧占位文案先归一为中性文案，再做启动降级（否则旧字符串识别不出）。
+        match storage.normalize_legacy_image_placeholders() {
+            Ok((0, 0)) => {}
+            Ok((pending, degraded)) => crate::diag::warn_diag(&format!(
+                "PL029 旧占位归一：下载中 {pending} 行 / 失败 {degraded} 行"
+            )),
+            Err(err) => crate::diag::warn_diag(&format!("PL029 旧占位归一跳过：{err}")),
+        }
         // PATCH002.76：上次进程退出时仍在“下载中…”的占位块 → 启动时降级为 URL
         // （不做续传；失败态与占位同源，用户可见且可编辑；PL028 三域统一处理）
         match storage.degrade_pending_images() {
@@ -2862,6 +2875,24 @@ impl Storage {
         Ok(changed > 0)
     }
 
+    /// PL029 启动迁移：旧版占位文案归一为中性文案。旧 `🖼 下载中…` 不区分
+    /// `source_url` 是否为空（空孤儿也要先归一，后续 orphan 降级才能识别）；
+    /// 旧 `🖼 图片` 仅匹配无 `source_url` 的降级占位。返回 `(旧下载中, 旧图片)` 行数。
+    fn normalize_legacy_image_placeholders(&self) -> Result<(usize, usize), StorageError> {
+        let pending = self.conn.execute(
+            "UPDATE blocks SET text = ?2
+             WHERE kind = 'text' AND text = ?1 AND deleted_at IS NULL",
+            [LEGACY_PENDING_IMAGE_TEXT, PENDING_IMAGE_TEXT],
+        )?;
+        let degraded = self.conn.execute(
+            "UPDATE blocks SET text = ?2
+             WHERE kind = 'text' AND text = ?1 AND source_url IS NULL
+               AND deleted_at IS NULL",
+            [LEGACY_DEGRADED_IMAGE_TEXT, DEGRADED_IMAGE_TEXT],
+        )?;
+        Ok((pending, degraded))
+    }
+
     /// 启动清扫（PATCH002.76 / PL028 三域统一）：上次进程退出时仍在“下载中…”的占位 →
     /// URL 文本；不做续传（用户定案）。返回清理行数。
     fn degrade_pending_images(&self) -> Result<usize, StorageError> {
@@ -2929,8 +2960,11 @@ impl Storage {
     }
 
     /// 气泡预览行映射（get/list 共用）：首块派生前台字段 + 含图布尔。
-    /// 首块为图 → 占位文案（截图/文件按 origin + 落盘路径派生）；无块 → 空文本。
-    fn row_to_bubble_preview(row: &rusqlite::Row<'_>) -> rusqlite::Result<BubbleItem> {
+    /// 首块为图 → 占位文案（截图/文件按 origin + 落盘路径派生，PL029 按 locale 双语）。
+    fn row_to_bubble_preview(
+        row: &rusqlite::Row<'_>,
+        locale: Locale,
+    ) -> rusqlite::Result<BubbleItem> {
         let first_kind: Option<String> = row.get(1)?;
         let first_text: Option<String> = row.get(2)?;
         let first_file: Option<String> = row.get(3)?;
@@ -2941,7 +2975,9 @@ impl Storage {
             _ => BubbleKind::Text,
         };
         let text = match kind {
-            BubbleKind::Image => image_placeholder(first_origin.as_deref(), first_file.as_deref()),
+            BubbleKind::Image => {
+                image_placeholder(locale, first_origin.as_deref(), first_file.as_deref())
+            }
             BubbleKind::Text => first_text.unwrap_or_default(),
         };
         Ok(BubbleItem {
@@ -2974,17 +3010,36 @@ impl Storage {
 
     /// 气泡列表：按 sort_order 升序（拖拽序；新捕获排头插入 = 展示序与实验场
     /// unshift 语义一致，历史 id 倒序语义由迁移回填保持）；预览 = 首块派生。
+    /// 默认中文（测试 / 非 UI 调用）；UI 用 `list_bubbles_with_locale`。
     pub fn list_bubbles(&self) -> Result<Vec<BubbleItem>, StorageError> {
+        self.list_bubbles_with_locale(Locale::ZhCn)
+    }
+
+    /// 按指定界面语言派生图片气泡预览（PL029）。
+    pub fn list_bubbles_with_locale(
+        &self,
+        locale: Locale,
+    ) -> Result<Vec<BubbleItem>, StorageError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM bubbles b ORDER BY b.sort_order ASC, b.id ASC",
             Self::BUBBLE_PREVIEW_COLUMNS
         ))?;
-        let rows = stmt.query_map([], Self::row_to_bubble_preview)?;
+        let rows = stmt.query_map([], |row| Self::row_to_bubble_preview(row, locale))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 读取单条气泡预览（复制回 / 捕获回执取数源）；不存在返回 NotFound
+    /// 读取单条气泡预览（复制回 / 捕获回执取数源）；不存在返回 NotFound。
+    /// 默认中文；需要本地化预览时用 `get_bubble_with_locale`。
     pub fn get_bubble(&self, id: i64) -> Result<BubbleItem, StorageError> {
+        self.get_bubble_with_locale(id, Locale::ZhCn)
+    }
+
+    /// 按指定界面语言读取单条气泡预览（PL029）。
+    pub fn get_bubble_with_locale(
+        &self,
+        id: i64,
+        locale: Locale,
+    ) -> Result<BubbleItem, StorageError> {
         self.conn
             .query_row(
                 &format!(
@@ -2992,7 +3047,7 @@ impl Storage {
                     Self::BUBBLE_PREVIEW_COLUMNS
                 ),
                 rusqlite::params![id],
-                Self::row_to_bubble_preview,
+                |row| Self::row_to_bubble_preview(row, locale),
             )
             .map_err(|err| match err {
                 rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound(id),
@@ -5896,6 +5951,52 @@ mod tests {
             )
             .expect("查 source_url");
         assert!(source.is_none(), "降级后清空 source_url");
+    }
+
+    #[test]
+    fn legacy_image_placeholders_normalize_before_degrade() {
+        let st = storage();
+        let dir = temp_images_dir();
+        let item = st.add("任务").expect("写入必须成功");
+        let base = st
+            .set_note_blocks(&dir, item.id, &[nb_text(0, "a"), nb_text(0, "b")])
+            .expect("写块必须成功");
+        let url = "https://example.com/legacy.png";
+        st.conn
+            .execute(
+                "UPDATE blocks SET text = ?2, source_url = ?3 WHERE id = ?1",
+                rusqlite::params![base[0].id, LEGACY_PENDING_IMAGE_TEXT, url],
+            )
+            .expect("更新旧占位必须成功");
+        st.conn
+            .execute(
+                "UPDATE blocks SET text = ?2, source_url = NULL WHERE id = ?1",
+                rusqlite::params![base[1].id, LEGACY_DEGRADED_IMAGE_TEXT],
+            )
+            .expect("更新旧失败占位必须成功");
+        let (pending, degraded) = st
+            .normalize_legacy_image_placeholders()
+            .expect("归一必须成功");
+        assert_eq!((pending, degraded), (1, 1));
+        let blocks = st.note_blocks(item.id).expect("读块");
+        assert_eq!(
+            blocks.iter().find(|b| b.id == base[0].id).unwrap().text,
+            PENDING_IMAGE_TEXT
+        );
+        assert_eq!(
+            blocks.iter().find(|b| b.id == base[1].id).unwrap().text,
+            DEGRADED_IMAGE_TEXT
+        );
+        st.degrade_pending_images().expect("启动降级必须成功");
+        let blocks = st.note_blocks(item.id).expect("读块");
+        assert_eq!(
+            blocks.iter().find(|b| b.id == base[0].id).unwrap().text,
+            url
+        );
+        assert_eq!(
+            blocks.iter().find(|b| b.id == base[1].id).unwrap().text,
+            DEGRADED_IMAGE_TEXT
+        );
     }
 
     #[test]

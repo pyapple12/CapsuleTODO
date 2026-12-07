@@ -37,6 +37,16 @@ pub fn clamp_theme(value: u8) -> u8 {
     }
 }
 
+/// serde default 挂钩：config.json 缺 language 字段时回 system（PL029）
+fn default_language() -> String {
+    "system".to_string()
+}
+
+/// 界面语言模式合法值（PL029）：`system` / `zh-CN` / `en-US`。
+pub fn is_valid_language(mode: &str) -> bool {
+    matches!(mode, "system" | "zh-CN" | "en-US")
+}
+
 /// serde default 挂钩：旧 config.json 缺 max_bubbles 字段时回填 5（PL014.2）
 fn default_max_bubbles() -> u32 {
     DEFAULT_MAX_BUBBLES
@@ -104,6 +114,9 @@ pub struct WindowSettings {
     /// 0 = 跟随，越界值加载点钳制收敛 0）
     #[serde(default = "default_theme")]
     pub theme: u8,
+    /// 界面语言模式（PL029）：`system` / `zh-CN` / `en-US`；缺字段回 system
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for WindowSettings {
@@ -121,6 +134,7 @@ impl Default for WindowSettings {
             always_on_top: default_always_on_top(),
             snap_to_edge: default_snap_to_edge(),
             theme: default_theme(),
+            language: default_language(),
         }
     }
 }
@@ -134,6 +148,12 @@ pub enum SettingsError {
     /// IO 失败（读写/替换）
     #[error("IO 错误：{0}")]
     Io(#[from] std::io::Error),
+    /// 界面语言非法（PL029：合法值 system / zh-CN / en-US；严格报错，不静默回退）
+    #[error("界面语言非法：{got}（应为 system / zh-CN / en-US）")]
+    InvalidLanguage {
+        /// 配置中的原始值
+        got: String,
+    },
 }
 
 /// 读取窗口设置；文件不存在返回 Ok(None)（首启正常态，白名单③），其余错误严格上抛
@@ -144,6 +164,12 @@ pub fn load(path: &Path) -> Result<Option<WindowSettings>, SettingsError> {
         Err(err) => return Err(SettingsError::Io(err)),
     };
     let mut settings: WindowSettings = serde_json::from_str(&text)?;
+    // 界面语言严格校验（PL029）：非法值不静默回退，沿用 CP 口径。
+    if !is_valid_language(&settings.language) {
+        return Err(SettingsError::InvalidLanguage {
+            got: settings.language,
+        });
+    }
     // 载入规范化单点（FIX004.17）：上限钳制与热键回默认同段——config.json 载入即合法，
     // 调用方无需二次钳制（钳制函数为读写两路径单一来源，白名单⑤）
     settings.max_bubbles = clamp_max_bubbles(settings.max_bubbles);
@@ -229,6 +255,7 @@ mod tests {
                 always_on_top: true,
                 snap_to_edge: true,
                 theme: 2,
+                language: "en-US".to_string(),
             },
         )
         .expect("保存必须成功");
@@ -237,7 +264,28 @@ mod tests {
         assert_eq!(loaded.y, -40);
         assert_eq!(loaded.max_bubbles, 5);
         assert_eq!(loaded.theme, 2, "主题三态落盘回读一致");
+        assert_eq!(loaded.language, "en-US", "语言模式落盘回读一致");
         std::fs::remove_file(&path).expect("清理必须成功");
+    }
+
+    #[test]
+    fn missing_language_defaults_to_system() {
+        let path = temp_path("missing-language.json");
+        std::fs::write(&path, r#"{"max_bubbles": 5}"#).expect("写测试配置失败");
+        let loaded = load(&path).expect("读取必须成功").expect("配置存在非 None");
+        assert_eq!(loaded.language, "system");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn invalid_language_is_strict_error() {
+        let path = temp_path("invalid-language.json");
+        std::fs::write(&path, r#"{"language":"fr-FR"}"#).expect("写测试配置失败");
+        assert!(matches!(
+            load(&path),
+            Err(SettingsError::InvalidLanguage { got }) if got == "fr-FR"
+        ));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -263,6 +311,7 @@ mod tests {
                 always_on_top: true,
                 snap_to_edge: true,
                 theme: 0,
+                language: "system".to_string(),
             },
         )
         .expect("保存必须成功（父目录自建）");

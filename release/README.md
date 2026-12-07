@@ -54,10 +54,11 @@
 | 跟随系统     | 开 = 主题随 Windows 深浅色自动切换（默认开）；关后可手动选浅色/暗色，选择会被记住（重启保持） |
 | 气泡提醒数量 | 攒满多少条气泡时提醒清理（1 ~ 20）                                                            |
 | 捕获热键     | 全局热键组合，点击后按下想要的组合即可录入；被占用会红字提示并回退                            |
+| 界面语言     | System（跟随系统）/ 中文 / English；切换后主窗与托盘提示即时生效，选择会被记住                |
 
 ## 数据与备份
 
-- `configs\config.json`——窗口位置、气泡上限、热键等设置；
+- `configs\config.json`——窗口位置、气泡上限、热键、界面语言等设置；
 - `data\todo.db`——待办、归档、气泡、白板的全部内容；
 - `data\images\`——图片气泡与详情图块的文件（每个图片一个小文件夹）。
 
@@ -82,6 +83,25 @@
 **系统要求？** Windows 10 / 11（64 位）。
 
 ## 更新日志
+
+### v0.2.6
+
+**新增**
+
+- 🌐 **中英双语**：设置板可切换 System / 中文 / EN，主窗与托盘提示即时切换；
+- ⚡ **首帧零中文闪**：英文启动由 Rust 在页面加载前注入语言；
+- 🖼️ **图片气泡双语预览**：按当前语言显示 Screenshot / Image，下载中占位改为 `🖼 …`。
+
+**优化**
+
+- 设置板七行重新整定，移除行间横线，语言行上下留白一致；
+- 托盘菜单按文案动态宽度，英文不截断、中文不变宽；
+- 旧库图片占位启动自动归一，升级后下载任务继续可用。
+
+**修复**
+
+- 修复设置板新增语言行后底部内容被裁切；
+- 修复旧版图片占位文案升级后无法识别、可能残留。
 
 ### v0.2.5
 
@@ -178,7 +198,7 @@
 
 ---
 
-CapsuleTODO V0.2.5 · 仅供学习交流使用
+CapsuleTODO V0.2.6 · 仅供学习交流使用
 
 ---
 
@@ -236,10 +256,11 @@ A scratch pad with mixed text and images — switch to its tab; content saves au
 | Follow system  | Theme follows Windows light/dark automatically (default on); off = pick manually |
 | Bubble limit   | How many bubbles trigger the cleanup reminder (1–20)                             |
 | Capture hotkey | Global hotkey combo; click and press the combo you want (occupied = red warning) |
+| Language       | System / 中文 / English; applies to the board and tray tips immediately          |
 
 ## Data & Backup
 
-- `configs\config.json` — window position, bubble limit, hotkey, etc.;
+- `configs\config.json` — window position, bubble limit, hotkey, language, etc.;
 - `data\todo.db` — todos, archive, bubbles and whiteboard;
 - `data\images\` — image files for image bubbles and detail image blocks (one folder per image).
 
@@ -264,6 +285,25 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 **Requirements?** Windows 10 / 11 (64-bit).
 
 ## Changelog
+
+### v0.2.6
+
+**Added**
+
+- 🌐 **Chinese + English**: switch System / 中文 / EN in Settings; the board and tray tips update instantly;
+- ⚡ **No Chinese flash**: English startup language is injected by Rust before the page loads;
+- 🖼️ **Bilingual image bubble previews**: Screenshot / Image in the current language; the download placeholder is now `🖼 …`.
+
+**Improved**
+
+- Settings panel: seven rows rebalanced, row separators removed, even spacing for the language row;
+- Tray menu width follows the current labels, so English is not clipped and Chinese stays compact;
+- Legacy image placeholders are normalized on startup so downloads keep working after an upgrade.
+
+**Fixed**
+
+- Settings panel bottom content being cramped or clipped after adding the language row;
+- Old image placeholder text not being recognized after upgrade, which could leave stale blocks.
 
 ### v0.2.5
 
@@ -360,4 +400,4 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 
 ---
 
-CapsuleTODO V0.2.5 · For learning and exchange only
+CapsuleTODO V0.2.6 · For learning and exchange only

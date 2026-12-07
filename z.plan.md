@@ -7,6 +7,7 @@
 
 （从新到旧；版本号 = 提交四段式，详见 AGENTS.md 版本线）
 
+- **V0.2.6.1 中英双语与语言设置（PL029）**（2026-12-07：中英双语 + 设置板语言三态 + 首帧语言注入 + 系统语言守候 + 图片气泡预览双语；Rust 356 lib、前端 209 / 35 文件全绿；用户 live 验收通过；随 v0.2.6 发布）→ 附录 PL029
 - **V0.2.5.4 气泡与白板块模型（PL028）**（2026-12-06：统一 `blocks` 表 + 三域迁移；气泡捕获切块 / 只读详情 / 角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件绿；2026-12-07 用户 live 基本路径验收通过；随 v0.2.5 发布）→ 附录 PL028
 - **V0.2.5.3 块模型定案与文档整理**（2026-12-06，commit `2c2a954`：PL028 方案定案，AGENTS / 计划书 / 任务清单回写；无代码变更）→ 附录 PL028
 - **V0.2.5.2 热键防长按重复与迁移回填测试补强**（2026-12-03，commit `eeb33e2`：`RegisterHotKey` 加 `MOD_NOREPEAT`；`todos/bubbles.sort_order` 回填直查断言；观察项复核 R6/R12a 修复）→ 附录 A021 / FIX021.5–.6
@@ -62,15 +63,11 @@
 
 ## 二、待完成
 
-**下一项：多语言化 / i18n**（2026-12-06 用户定案提前，优先于跨平台适配；范围待细化：界面文案、托盘菜单、设置项、发布说明与日期/时间格式；语言切换策略与资源文件组织待立项讨论）。
-
 **暂缓：macOS/Linux 适配**（2026-12-06 用户定案暂时不弄；保留记录，触发时重评。玻璃材质分平台分支已有 cfg 骨架，托盘 / 热键 / 吸附的 Win32 直连模块需平台等价层）。
-
-**暂缓：三期 AI 规范**（仅记录，见 `CapsuleTODO_plan.md` §6）。
 
 近期小项：
 
-- **Social preview**：README 顶部预览图已入库（V0.2.2.5）；仓库 Settings → Social preview 仍待上传；若后续要用真实使用截图替换，按需更新。
+- **Social preview**：README 顶部预览图已入库（V0.2.2.5）；仓库 Social preview 已上传（2026-12-07 核实 `usesCustomOpenGraphImage=true`）；若后续要用真实使用截图替换，按需更新。
 
 历史收口备忘：APP 回归模式（PL008–PL014 直干 main + 终验收制）已完结归档；一期定案要点（置顶、全屏让位、位置记忆、任务栏不隐藏、开机自启不做 [problems#4]）与二期定案已全部落入实现，后续以豁免定案清单（§四）与 y.problems.md 为准。
 
@@ -1008,7 +1005,7 @@ FIX009 12/12 diff 级零回退；代际计数三段联动四交错推演全部�
 > - **双击标题缩回托盘**：main_hide_to_tray 命令复用 Alt+F4 关窗链（保存位置 + 隐藏），真退仍只走托盘菜单
 > - **发布链路**（待办尾部）：release/README.md（绿色包使用说明，非 GitHub README）→ commit V0.2.0.0 → tag v0.2.0 → 干净 staging 打 zip（.temp/release-pack/，严禁直压 target/release/）→ gh release create → 发布自查
 >
-> 状态：✅ 已完成（2026-10-04 发布上线：commit 49f88a3 + tag v0.2.0 + GitHub Release 首个正式版；后续排期 = macOS/Linux 适配提为下一件大事、三期 AI 暂缓）
+> 状态：✅ 已完成（2026-10-04 发布上线：commit 49f88a3 + tag v0.2.0 + GitHub Release 首个正式版；后续排期 = macOS/Linux 适配提为下一件大事）
 
 ---
 
@@ -1339,9 +1336,84 @@ PATCH001 新增面两路独立最严审零缺陷（谓词/边界/分层/锁纪�
 >
 > 风险：结构性重构（存储 + 命令 + 前端三层）；**PL028.3 编辑器抽取为最高风险**（3500 行 DetailOverlay）；迁移须在真实库副本验证；气泡“只读、只可框选复制”属产品语义变化，Release 说明需明示。
 >
-> 状态：✅ **已完成（2026-12-06）**——统一 `blocks` 表 + 三域迁移（note / bubble / board）；气泡捕获切块 / 只读详情 / 首块预览 + 图角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件全绿。**2026-12-07 用户 live 基本路径验收通过（清单 / 气泡 / 白板基本功能）**；详细场景未做。随 **v0.2.5** 发布（提交 V0.2.5.4）。
+> 状态：✅ **已完成（2026-12-06）**——统一 `blocks` 表 + 三域迁移（note / bubble / board）；气泡捕获切块 / 只读详情 / 首块预览 + 图角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件全绿。**2026-12-07 用户 live 基本路径验收通过（清单 / 气泡 / 白板基本功能）**；详细场景经用户确认无需补验（2026-12-07）。随 **v0.2.5** 发布（提交 V0.2.5.4）。
 >
 > 实施：`core/src/block.rs`、`core/src/commands/blocks.rs`、`core/src/storage.rs`（迁移 / 引用清扫）、`ui/src/components/BlockEditor.vue`、`ui/src/components/BubbleBlockView.vue`；`whiteboard.rs` / `commands/whiteboard.rs` 退役；命令统一 `blocks_*`；事件 `block-image-ready` / `block-image-failed`。
+
+---
+
+## 附录 PL029：中英双语（zh-CN / en-US）与语言设置（2026-12-07 立项）
+
+> 背景：用户 2026-12-07 定案「多语言是下一项，明天做掉」；范围 = 中英双语，参考 CapsulePulse 的 PL030（`ui/src/i18n.ts` + `core/src/locale.rs` + 首帧注入 + 30 秒系统语言守候）。
+> 定案（2026-12-07）：① 英文页签 = **Todos / Bubbles / Board**；② 远端图下载中占位改**中性 `🖼 …`**；③ 首帧走 **C**（Rust `initialization_script` 注入，零中文闪）且为必达项，不以 B（localStorage 镜像）的一闪交付；④ `config.json` 的 `language` 非法值**严格报错**（与 CP 一致，不走静默回退）；⑤ 法/繁等其它语言不做，繁体统一归 `zh-CN`。
+> 红线：零新依赖，不引 vue-i18n；不改业务逻辑 / 数据库 schema；只翻用户可见文案，日志 / 注释 / 诊断 / 命令错误 / 用户内容不翻；默认行为不变（旧 config 缺字段回 `system`）。
+
+### 一、设计与落点
+
+1. **设置模型**（`core/src/settings.rs`）：`WindowSettings` 增 `language: String`（`#[serde(default = "default_language")]`，默认 `system`）；`Default` 同步；`load` 解析后校验合法值 `system` / `zh-CN` / `en-US`，非法 → 新增 `SettingsError::InvalidLanguage { got }` 严格报错。`ui/types.ts` 增 `LanguageMode`。
+2. **语言解析**（新增 `core/src/locale.rs`）：`Locale { ZhCn, EnUs }` + `as_tag()` + `resolve(mode)`；Windows 走 `GetUserDefaultUILanguage`（`LANGID & 0x3FF == 0x04` ⇒ 中文），非 Windows 读 `LANG` / `LC_ALL` 前缀 `zh`，兜底 `EnUs`；`lib.rs` 增 `pub(crate) mod locale;`。
+3. **命令与广播**（`core/src/commands/settings.rs`）：新增 `settings_get_language` / `settings_set_language` / `effective_language(mode)`；`CommandError::InvalidLanguage`；`settings_set_language` 先校验、副本落盘成功后再回写运行时，**仅语言变化时** `app.emit("language-changed", tag)`（锁中毒只落诊断日志跳过广播）；广播判定抽纯函数 `language_changed(old, new) -> bool` 并单测；`settings_get_language` 失败时前端保持已注入 locale（设置板语言行回默认 `system`），错误只落 console；`lib.rs` 的 `generate_handler!` 注册。
+4. **前端字典**（新增 `ui/src/i18n.ts`）：`zhCN as const` 为 key 事实源，`enUS: Record<keyof typeof zhCN, string>` 强制 key 对齐；`t(key, params?)` 支持 `{name}` 插值；`locale` ref + `applyLocale()` 写 `document.documentElement.lang`；`initLanguage` / `setLanguageMode`；首帧读 `window.__CT_LOCALE__`，无注入时（纯浏览器 / 单测）默认 `zh-CN`；缺 key 回退中文/key。**统一入口**：`parseLocale(raw)` / `applyLocaleTag(raw)` 只接受 `zh-CN` / `en-US`，非法值忽略并落 console；主窗 / 托盘菜单 / 托盘预览的 `language-changed` 都走这一入口，不在各组件手写类型断言。
+5. **主窗首帧 C**（`core/src/lib.rs` + `core/tauri.conf.json`）：清空 `app.windows` 的主窗项，在 `setup` 用 `WebviewWindowBuilder` 创建 `main`（`.url(WebviewUrl::App("index.html"))`，复刻 title / 300×400 / resizable(false) / transparent / decorations(false) / shadow(false) / skipTaskbar / alwaysOnTop(false)），注入 `window.__CT_LOCALE__ = "<tag>"`；builder 显式 `.visible(false)` / `.focused(false)`，先按 config 定位（隐藏态 `outer_size` 需 spike；取不到则按 300×400 + 外框偏移计算默认位），再 show / set_focus，避免默认位置先闪；既有位置记忆、DWM、圆角、图标、单实例、拖拽、关窗逻辑不变。两个托盘窗（`tray-preview` / `tray-menu`）同样注入。**C 必达**：spike 失败时先修主窗创建路径或缩小改动面重试，不以 B 的一闪交付。
+6. **系统语言守候**（`core/src/lib.rs`）：30 秒后台线程，仅 `language = system` 时读 `locale::system_locale()`；变化才 emit `language-changed`；纯判据 `should_emit(mode, last, current)` 落 `locale.rs` 单测；手动 zh/en 不轮询；锁中毒只落一次日志。
+7. **主窗文案与语言事件**：`ui/App.vue`（页签 / 错误短句）、`AddBar.vue`、`TodoList.vue`、`ArchiveOverlay.vue`、`SettingsOverlay.vue`、`DetailOverlay.vue`、`BlockEditor.vue`、`BubbleBlockView.vue`、`BubblesView.vue`、`WhiteboardView.vue`、`DelButton.vue`；含 `placeholder` / `title` / `aria-label`；错误与占位统一存 key + computed，保证语言切换即时更新。点名动态项：`SettingsOverlay` 的 `daynightDesc`（跟随 / 手动描述）与 `hotkeyError`（热键注册失败）、`DetailOverlay` 的 `bubbleLoadError`（气泡内容加载失败）、`BubblesView` 一键清空 `clearBtn.textContent`、`WhiteboardView` 的 `error` ref——不能只在赋值处套 `t()` 快照。**主窗事件**：`App.vue` 挂载 `listen("language-changed", tag => applyLocaleTag(tag))`（`applyLocaleTag` 内部 `parseLocale`，只收 `zh-CN` / `en-US`，非法忽略落 console 且不改变当前语言），并在 `settings_get_language` 拿到模式后 `initLanguage(mode)`；否则 `system` 模式下 30s 守候线程发的事件只更新托盘两窗、主窗不跟。补“非法 payload 不改语言”用例。
+8. **设置板语言行**（`ui/src/components/SettingsOverlay.vue`）：第 7 行、最底部，三态分段 `System / 中文 / EN`；新增 prop `language` 与 emit `update:language`；`App.vue` 增 `language` ref（**初值 `system`**，`settings_get_language` 成功后覆盖；失败保持 system 但界面仍用注入 locale）。保存回调分两段：① `settings_set_language(mode)` 失败 → 回弹语言行旧值 + 短错误（10s 自隐）；② 落库成功 → 更新 `language` ref 并调 `setLanguageMode(mode)`（`system` 内部走 `effective_language`，显式 `zh-CN` / `en-US` 才直接 `applyLocale`；**不要 `applyLocale("system")`**）；若 ② 失败 → **不回滚已保存 config**，保持当前 locale + 短错误，下次启动按已保存值生效。语言行保存期间置 `saving` 标记并禁用三个分段按钮，防快速连点重复落库。**不加 `overflow: hidden`**——CT 浮板定案「一律不设 overflow」，靠英文短文案 / 行距 / 行高保证 7 行放得下；若实测放不下，需用户重新定案，不能静默加裁切。另注意 `.setting-desc.is-error` 是 `white-space: nowrap`：英文错误必须用短句（`Hotkey failed` / `Language switch failed`）或允许换行；`hotkeyText` 的「未设置」/「录制中…」/「按下新组合键（Esc 取消）」也全部入字典，不留硬编码。
+9. **托盘两窗**（`ui/src/components/TrayMenu.vue` / `TrayPreview.vue`）：文案改 `t()`；挂载先 `listen("language-changed", tag => applyLocaleTag(tag))` 再 `settings_get_language` → `initLanguage`；切换后重测；菜单窗**动态宽高**——CT 的 `MENU_WIDTH = 100` 放不下英文 `Always on top`，新增 `tray_menu_resize(width, height)` 命令（Rust `set_size`，服务端 clamp 100–180 宽 / 146 高，保留中文原宽可能）。CT 无 `measure-window` 助手：**直接量每个 `.tm-text` 的 `scrollWidth`**（不要量 `.tm-item`——`width:100%` + flex 会把 `scrollWidth` 卡在 100），再加勾选列 / gap / 左右 padding / 边框；隐藏窗测量为 0 时按语言兜底（英文 `max(measured, 140)`、中文 `max(measured, 100)`），量到 100 但当前语言英文时也用 140；挂载 / 语言切换后 `nextTick` 量一次并重设。`tray-preview` 语言切换后重走既有 `tray_preview_resize`。窗口标题 `CapsuleTODO 预览` / `CapsuleTODO 菜单` 不可见，暂不做，留注释。
+10. **Rust 派生文案与旧库占位迁移**：`core/src/bubble.rs::image_placeholder` 增 `Locale` 参数——中文 `🖼️ 截图 <stamp>` / `🖼️ 图片 <name>`，英文 `🖼️ Screenshot <stamp>` / `🖼️ Image <name>`；`storage.rs` 的 `row_to_bubble_preview` 接收 locale（`list_bubbles` / `get_bubble` 共用），`commands/bubble.rs::bubble_list` / `bubble_capture` 从设置解析后传入；语言切换后前端重拉列表。`PENDING_IMAGE_TEXT` 从 `🖼 下载中…` 改为中性 `🖼 …`，`DEGRADED_IMAGE_TEXT` 从 `🖼 图片` 改为 `🖼`（Rust / `ui/types.ts` / mock / 测试同改）。**旧库迁移必做**：启动时在 `degrade_pending_images` 之前把旧 `🖼 下载中…` 归一成 `🖼 …`——**不区分 `source_url` 是否为空**（空的孤儿占位同样要先归一，否则现有 orphan 降级分支认不出），旧 `🖼 图片` 归一成 `🖼`；迁移限定 `kind='text'`，旧降级项加 `source_url IS NULL` 条件，降低误改用户手打同款文本的概率（无法完全区分，方案注明边界）；否则老占位块认不出、后台任务失配、前端允许拆合导致图片丢失；补“带旧占位（含空 source_url）的老库打开”用例。
+11. **英文版面**：页签 `Todos / Bubbles / Board`；气泡按钮短文案（Capture / Clear all / Clear N? / Captured / Copied / Duplicate）；设置行英文描述控制在短预算；归档 / 气泡空态、警告、详情占位、白板占位逐屏核对 300×400；菜单窗按第 9 条动态宽。
+12. **测试与探针**：`ui/tests/i18n.spec.ts`（key 集合相等、插值、`document.lang`、英文长度预算、`parseLocale` / `applyLocaleTag` 非法 payload 不改语言）；`ui/tests/i18n-scan.spec.ts`（照 CP 的 `import.meta.glob(?raw)` 扫描 components / App，剥注释、忽略 console、白名单 i18n / dev / tests，断言无 CJK 字面量）；Rust 补 settings 缺字段 / 非法值 / roundtrip、`locale::resolve`、`should_emit`、`image_placeholder` 双语；组件补设置语言行、托盘两窗切换、气泡 / 白板错误切换。
+
+### 二、范围与排除
+
+- **覆盖**：主窗三页签、归档板、详情板、块编辑器、气泡只读视图、设置板、托盘菜单、托盘预览。
+- **不翻**：日志、诊断、`console`、注释、审计 / 计划文档、用户输入内容、Rust `CommandError` 文案（仅进 console / 日志，不直接上屏）。
+- **不做**：繁体 / 其它语言、日期 / 数字本地化（CT 当前无日期文案）、系统通知（CT 无通知常驻）、vue-i18n、翻译平台。
+- **发版**：PL029 收口后按惯例发版；补 `PL029.13`（`core/Cargo.toml` 版本、README 徽章 / 下载链接、`release/README.md` 脚注与语言行、`release/notes/vX.Y.Z.*`、tag / Release）。**已于 2026-12-07 按 V0.2.6 完成。**
+
+### 三、风险
+
+- **首帧 C 为最高风险**：主窗创建从 `tauri.conf.json` 移到 `lib.rs`，涉及位置记忆 / DWM / 单实例 / 拖拽 / 关窗；必须先 spike（dev + release 两种启动），失败先修 C 或缩小改动面重试，**不以 B 的一闪交付**（用户定案：不要启动一闪）。
+- **旧库占位兼容**：`PENDING_IMAGE_TEXT` / `DEGRADED_IMAGE_TEXT` 改值后，启动必须先归一化旧字符串，再做 `degrade_pending_images`；漏了他会把老“下载中…”永久留在库里。
+- **动态文案**：`daynightDesc` / `hotkeyError` / `bubbleLoadError` / 一键清空 `textContent` / 白板 error 都是运行时字符串，必须 key + computed；只在赋值处套 `t()` 会留下旧语言。
+- **设置板 7 行**：CT 浮板定案「一律不设 overflow」，不能照 CP 加 `overflow: hidden`；英文描述要压短，放不下时找用户重新定案。
+- **英文变宽**：页签 80px、设置板固定高、气泡按钮并排、菜单窗 100px 宽；逐屏目测，必要时短文案或 CSS 微调；菜单必须动态宽。
+- **Rust 派生文案**：图片气泡预览、下载中占位是仅有的上屏 Rust 文案；不要扩大到 `CommandError`。
+- **config 严格校验**：非法 `language` 启动报错是用户定案（沿 CP）；测试要覆盖，不能沿用 max_bubbles 的静默钳制。
+- **静态探针误报**：CT 注释多，探针必须剥注释 / 忽略 console；`i18n.ts` / dev / tests 白名单。
+
+### 四、验收
+
+- 设置 `system` / 中文 / English 三态；`System` 选择走 `setLanguageMode` 正常解析；保存失败回弹、保存成功但应用失败不回滚；重启保持；系统模式按当前系统语言解析（不改系统设置做 live）。
+- 主窗、托盘菜单、托盘预览即时切换；英文首帧无中文闪；`system` 模式下模拟 `language-changed` 事件主窗也跟（不改系统设置）。
+- 三页签 / 归档 / 详情 / 白板 / 设置板 / 气泡页英文无截断、无溢出；托盘菜单英文完整显示；设置板错误行英文不撑破。
+- 设置板 7 行在 400px 内完整显示、无滚动条；未新增 `overflow` 裁切。
+- 图片气泡预览中英双语；下载中占位为 `🖼 …`；旧库 `🖼 下载中…`（含空 `source_url`）/ `🖼 图片` 已归一，不残留旧中文。
+- 语言切换时动态错误 / 占位（`daynightDesc` / `hotkeyError` / `bubbleLoadError` / 一键清空 / 白板 error）即时更新，不残留旧语言。
+- `release/README.md` 设置表加语言行（3 行 → 4 行），版本脚注与 `release/notes` 就位（若走 `.13`）。
+- 全量门禁：`cargo fmt --check`、clippy（默认 / dev-diag，`-D warnings`）、`cargo test`（默认 / dev-diag）、`cargo doc --no-deps`、`cargo check --release --locked`、`npm test`、`vue-tsc`、`npm run build`、`npm run build:diag`、prettier。
+
+### 五、2026-12-07 查漏补缺（全部纳入本组）
+
+- **P1 旧库占位**：`PENDING_IMAGE_TEXT` / `DEGRADED_IMAGE_TEXT` 改值前先归一化旧字符串，再走 `degrade_pending_images`；旧 `🖼 下载中…` **不区分 `source_url` 是否为空**（空孤儿也要归一）；补老库用例。
+- **P1 首帧窗口**：builder 显式 `.visible(false)` / `.focused(false)`；spike 隐藏态 `outer_size`，取不到按 300×400 计算默认位；先定位后 show / focus。
+- **P1 主窗语言事件**：`App.vue` 必须 `listen("language-changed") → applyLocaleTag`，并在 `settings_get_language` 后 `initLanguage`；否则 `system` 模式下 30s 守候只更新托盘两窗、主窗不跟。
+- **P1 设置板 overflow**：不新增 `overflow: hidden`（CT 浮板定案）；靠短英文 / 行距 / 行高保证 7 行；放不下时找用户定案。
+- **P2 Rust 预览路径**：`row_to_bubble_preview` 接收 locale，覆盖 `list_bubbles` / `get_bubble` / `bubble_capture`，不只 `bubble_list`。
+- **P2 动态文案**：点名 `daynightDesc` / `hotkeyError` / `bubbleLoadError` / `clearBtn.textContent` / 白板 error，统一 key + computed；`hotkeyText` 的「未设置」/「录制中…」/「按下新组合键」也入字典；`.setting-desc.is-error` 是 `nowrap`，英文错误用短句或允许换行。
+- **P2 托盘量宽**：无 `measure-window` 助手；**量 `.tm-text` 的 `scrollWidth`**（`.tm-item` 会被 100 宽卡住）+ 固定列 / padding / 边框；隐藏窗 0 时按语言兜底（英文 140 / 中文 100），量到 100 但当前英文也用 140；Rust 侧 clamp 100–180（保留中文原宽可能）。
+- **P2 发版**：新增 `PL029.13`；`release/README.md` 设置表是 3 行 → 4 行（不是应用内 7 行），并补本版本更新日志。
+- **P2 文档同步**：`AGENTS.md` 平台分支模块清单删 `whiteboard`、补 `block` / `locale`；容错白名单 `whiteboard_save` → `blocks_save`（board 域）；`AGENTS.md` / `README.md` / `CapsuleTODO_plan.md` 目录树补 `core/src/locale.rs` 与 `ui/src/i18n.ts`。
+- **P3 托盘兜底**：隐藏窗测量为 0 时按语言兜底（英文 `max(measured,140)`、中文 `max(measured,100)`），避免中文菜单被统一撑到 140；量到 100 但当前英文也用 140。
+- **P3 迁移边界**：旧占位归一限定 `kind='text'`，旧降级项加 `source_url IS NULL`；无法完全区分用户手打同款文本，方案注明。
+- **P2 保存/应用两段失败**：`SettingsOverlay` 发出 `LanguageMode`；`App` 保存成功必须走 `setLanguageMode(mode)`（`system` → `effective_language`），不能 `applyLocale("system")`；落库失败回弹旧值，落库成功但应用失败不回滚 config，只短错误 + 下次启动生效。
+- **P3 事件入口**：`parseLocale` / `applyLocaleTag` 单点，三窗共用；`settings_get_language` 失败时 `language` ref 保持 `system`；非法 payload 不改语言。
+- **P3 Builder URL**：主窗 Builder 显式 `.url(WebviewUrl::App("index.html"))`，不要依赖默认路径。
+- **P3 计划书**：`CapsuleTODO_plan.md` §6 补“后续 — 多语言化（PL029）”一行，或至少同步分期句；目录树补 `locale.rs` / `i18n.ts`。
+- **P3 迁移日志**：旧占位归一记一次计数日志（旧 `🖼 下载中…` / `🖼 图片` 各多少行），便于确认迁移是否命中；无命中不报错。
+- **P3 live 补测**：设置板英文错误行（`Hotkey failed` / `Language switch failed`）不撑破；托盘菜单隐藏窗首次测量兜底后英文不截断、中文不变宽。
+- **P3**：`tray_menu_resize` clamp；严格非法 `language` 启动失败在 AGENTS/README 注明；纯浏览器 dev 默认中文（C 注入只走 Tauri），不另加 dev 覆盖；图片预览保持后端 locale 方案，不改结构化 DTO；`PL029.13` 已按 V0.2.6 完成。
+
+> 状态：✅ **已完成并随 V0.2.6 发布（2026-12-07）**；版本 / release notes / README / 全量门禁均已收口，任务清单 PL029 全组 13/13 勾选。
 
 ---
 

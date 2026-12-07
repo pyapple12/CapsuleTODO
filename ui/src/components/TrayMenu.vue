@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PrefsView } from "../../types";
+import { applyLocaleTag, initLanguage, t, type LanguageMode } from "../i18n";
 
 // ===== 托盘菜单（PL021）：独立 tray-menu 窗的根组件——自绘菜单替代原生
 // Win32 菜单（深色模式下 Win11 圆角边距被 muda 涂实 = 上下空条）。四项动作
@@ -18,6 +19,7 @@ const snapOn = ref(false);
 /** 窗口置顶勾选态（同上，初值对齐首启默认关） */
 const topOn = ref(false);
 let unlistenPrefs: UnlistenFn | undefined;
+let unlistenLanguage: UnlistenFn | undefined;
 
 /** 点菜单项：动作分发（收窗在 Rust 侧统一执行） */
 async function onAction(action: MenuAction): Promise<void> {
@@ -38,6 +40,22 @@ async function refresh(): Promise<void> {
   }
 }
 
+/** PL029：按当前语言量菜单内容宽（`.tm-text` 的 scrollWidth + 勾选列/gap/padding），
+ * 调 Rust 命令重设窗口；隐藏窗首次测量为 0 时按语言兜底。 */
+async function resizeToContent(): Promise<void> {
+  await nextTick();
+  const texts = Array.from(document.querySelectorAll<HTMLElement>(".tm-text"));
+  const maxText = texts.reduce((max, el) => Math.max(max, el.scrollWidth), 0);
+  const english = document.documentElement.lang === "en-US";
+  const fallback = english ? 140 : 100;
+  const width = maxText > 0 ? Math.max(maxText + 44, fallback) : fallback;
+  try {
+    await invoke("tray_menu_resize", { width, height: 146 });
+  } catch (err) {
+    console.error("菜单窗尺寸调整失败", err);
+  }
+}
+
 onMounted(async () => {
   // 高度链修正（预览窗同款）：html/body/#app 无显式高度时 height:100% 塌缩，
   // 露出 webview 原生暗背景——菜单窗实例 JS 直改（只影响本窗）
@@ -50,7 +68,22 @@ onMounted(async () => {
     root.style.height = "100%";
     root.style.background = "transparent";
   }
+  // 语言广播（PL029）：先注册再拉设置，避免启动早期丢失。
+  unlistenLanguage = await listen<string>("language-changed", (event) => {
+    applyLocaleTag(event.payload);
+    void resizeToContent();
+  }).catch((err) => {
+    console.error("language-changed 监听注册失败", err);
+    return undefined;
+  });
+  try {
+    const mode = await invoke<LanguageMode>("settings_get_language");
+    await initLanguage(mode);
+  } catch (err) {
+    console.error("settings_get_language 拉取失败（保持注入 locale）", err);
+  }
   await refresh();
+  await resizeToContent();
   // 开关事实源变化（任意入口切换）→ 勾选态回显（FIX007.6 补 catch：注册失败落
   // 日志不中断，常驻窗无自愈机会）
   unlistenPrefs = await listen<PrefsView>("prefs-changed", (event) => {
@@ -64,6 +97,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlistenPrefs?.();
+  unlistenLanguage?.();
 });
 </script>
 
@@ -71,23 +105,23 @@ onUnmounted(() => {
   <div class="tray-menu">
     <button class="tm-item" type="button" @click="onAction('show')">
       <span class="tm-check" aria-hidden="true"></span>
-      <span class="tm-text">聚焦主窗</span>
+      <span class="tm-text">{{ t("trayMenu.show") }}</span>
     </button>
     <button class="tm-item" type="button" @click="onAction('snap')">
       <span class="tm-check" aria-hidden="true">
         <svg v-if="snapOn" viewBox="0 0 12 12"><polyline points="2.5,6.5 5,9 9.5,3" /></svg>
       </span>
-      <span class="tm-text">贴边吸附</span>
+      <span class="tm-text">{{ t("trayMenu.snap") }}</span>
     </button>
     <button class="tm-item" type="button" @click="onAction('top')">
       <span class="tm-check" aria-hidden="true">
         <svg v-if="topOn" viewBox="0 0 12 12"><polyline points="2.5,6.5 5,9 9.5,3" /></svg>
       </span>
-      <span class="tm-text">窗口置顶</span>
+      <span class="tm-text">{{ t("trayMenu.top") }}</span>
     </button>
     <button class="tm-item" type="button" @click="onAction('exit')">
       <span class="tm-check" aria-hidden="true"></span>
-      <span class="tm-text">退出</span>
+      <span class="tm-text">{{ t("trayMenu.quit") }}</span>
     </button>
   </div>
 </template>

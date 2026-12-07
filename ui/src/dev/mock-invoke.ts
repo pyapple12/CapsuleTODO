@@ -85,6 +85,7 @@ const BUBBLE_MAX_LIMIT = 20;
 let MOCK_ALWAYS_ON_TOP = false; // PL017 设置板置顶开关 mock 态（V0.2.0.0 首启默认关）
 let MOCK_SNAP_TO_EDGE = false; // PL017 设置板贴边吸附开关 mock 态（同上）
 let MOCK_THEME = 0; // FIX013.2 设置板主题三态 mock 态（0 跟随/1 浅/2 暗）
+let MOCK_LANGUAGE: "system" | "zh-CN" | "en-US" = "system"; // PL029 语言模式 mock 态
 let MOCK_BUBBLE_HOTKEY = "Ctrl+Alt+C"; // PL015 mock 内存态；busy 标志模拟占用失败
 let mockBubbleHotkeyBusy = false;
 
@@ -566,6 +567,7 @@ const handlers: Record<string, CommandHandler> = {
   settings_suspend_bubble_hotkey: () => null,
   settings_resume_bubble_hotkey: () => null,
   tray_preview_resize: () => null,
+  tray_menu_resize: () => null,
   tray_menu_action: () => null,
   main_hide_to_tray: () => null,
   blocks_reorder: (args) => {
@@ -723,6 +725,23 @@ const handlers: Record<string, CommandHandler> = {
     const theme = Number(args.theme);
     MOCK_THEME = theme === 1 || theme === 2 ? theme : 0;
     return null;
+  },
+  // 界面语言（PL029）：system / zh-CN / en-US；mock system 固定回 zh-CN。
+  settings_get_language: () => MOCK_LANGUAGE,
+  settings_set_language: (args) => {
+    const mode = String(args.mode ?? "");
+    if (!["system", "zh-CN", "en-US"].includes(mode)) {
+      throw `界面语言非法：${mode}（应为 system / zh-CN / en-US）`;
+    }
+    MOCK_LANGUAGE = mode as "system" | "zh-CN" | "en-US";
+    return null;
+  },
+  effective_language: (args) => {
+    const mode = String(args.mode ?? "");
+    if (!["system", "zh-CN", "en-US"].includes(mode)) {
+      throw `界面语言非法：${mode}（应为 system / zh-CN / en-US）`;
+    }
+    return mode === "en-US" ? "en-US" : "zh-CN";
   },
   // 气泡热键（PL015，FIX004.5）：读取/写入组合键（内存态 + parse 同规校验）
   settings_get_bubble_hotkey: () => MOCK_BUBBLE_HOTKEY,

@@ -21,6 +21,7 @@ import { useGlassBar } from "../composables/useGlassBar";
 import { shouldIgnoreImeEnter } from "../composables/imeEnter";
 import { shouldCloseDetailOnOutsideClick } from "../composables/detailOutsideClick";
 import { bindOverlayState, syncVeils } from "../composables/useVeils";
+import { t } from "../i18n";
 import { DIAG, dragDiag as diagLog } from "../dev/diagnostics";
 
 // ===== 详情板（PL010.5 todo 模式；bubble 模式 PL012 填充；**PL028 块编辑器抽取**）：
@@ -217,7 +218,7 @@ function setEditorPinned(pinned: boolean): void {
 /** 气泡块序列（装载后交给只读视图） */
 const bubbleBlocks = ref<BlockView[]>([]);
 /** 气泡载入失败文案（只读视图内展示；不阻断开板） */
-const bubbleLoadError = ref("");
+const bubbleLoadFailed = ref(false);
 /** 气泡异步装载代际（切页 / 关板 / 换源都会使旧结果失效） */
 let bubbleGen = 0;
 
@@ -268,7 +269,7 @@ function setVeilHeight(): void {
 async function loadBubbleBlocks(b: BubbleItem): Promise<void> {
   const gen = ++bubbleGen;
   bubbleBlocks.value = [];
-  bubbleLoadError.value = "";
+  bubbleLoadFailed.value = false;
   try {
     const list = await invoke<BlockView[]>("blocks_list", {
       ownerKind: "bubble",
@@ -286,7 +287,7 @@ async function loadBubbleBlocks(b: BubbleItem): Promise<void> {
   } catch (err) {
     console.error("气泡块拉取失败", err);
     if (gen !== bubbleGen || props.bubble?.id !== b.id) return;
-    bubbleLoadError.value = "气泡内容加载失败";
+    bubbleLoadFailed.value = true;
     open();
   }
 }
@@ -449,7 +450,7 @@ watch(
       void loadBubbleBlocks(b);
     } else if (!props.todo) {
       bubbleBlocks.value = [];
-      bubbleLoadError.value = "";
+      bubbleLoadFailed.value = false;
       close();
     } else if (isOpen.value) {
       // 气泡 → 清单源切换但板未关：滑杆 inset 随模式回退，重挂套件
@@ -558,12 +559,12 @@ onBeforeUnmount(() => {
   >
     <div class="board-glass detail-glass">
       <div v-if="!isBubbleMode" class="detail-head">
-        <span class="detail-label">标题</span>
+        <span class="detail-label">{{ t("detail.titleLabel") }}</span>
         <input
           v-model="titleDraft"
           class="detail-title"
           :maxlength="UI_TEXT_MAX_LEN"
-          placeholder="最多 12 字"
+          :placeholder="t('detail.titlePlaceholder')"
           @keydown.enter="onTitleEnter"
         />
       </div>
@@ -584,7 +585,9 @@ onBeforeUnmount(() => {
           }"
         >
           <template v-if="isBubbleMode">
-            <p v-if="bubbleLoadError" class="bubble-blocks-error">{{ bubbleLoadError }}</p>
+            <p v-if="bubbleLoadFailed" class="bubble-blocks-error">
+              {{ t("detail.bubbleLoadFail") }}
+            </p>
             <BubbleBlockView
               v-else
               ref="bubbleView"
@@ -601,7 +604,7 @@ onBeforeUnmount(() => {
             owner-kind="note"
             :owner-id="todo?.id ?? null"
             :active="isOpen"
-            placeholder="添加描述、清单、想法…"
+            :placeholder="t('detail.bodyPlaceholder')"
             :load="loadNoteBlocks"
             :save="saveNoteBlocks"
             :copy-selection="copyNoteSelection"

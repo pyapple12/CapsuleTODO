@@ -1,15 +1,24 @@
 /* ===== 设置板样式（PL014 前置批次自 design/assets/css/settings.css 1:1 落位）：
-   三行设置（跟随系统 switch / 日夜切换 theme-switch / 气泡提醒数量 stepper）。
-   浮板几何与 .board-glass 揭示动画在 archive.css 共享段（归档/设置双板同构） ===== */
+   设置行（跟随系统 switch / 日夜切换 theme-switch / 气泡提醒数量 stepper /
+   热键 / 置顶 / 吸附 / 语言，共七行）。浮板几何与 .board-glass 揭示动画在
+   archive.css 共享段（归档/设置双板同构） ===== */
 
 /* 设置板行布局：大控件（日夜开关）纵排——名称/描述在上、控件在下；
    小控件行（跟随系统/步进）用 .inline 横排省高度 */
 .setting-row {
-  padding: 6px 0; /* PL017 加两行后压缩：设置板六行在板内排得下（板不滚：浮板一律不设 overflow） */
+  padding: 6px 0; /* PL017 加两行后压缩：设置板七行在板内排得下（板不滚：浮板一律不设 overflow） */
 }
 
-.setting-row + .setting-row {
-  border-top: 1px solid rgba(128, 128, 128, 0.18);
+/* PL029 七行整定（2026-12-07 用户目验）：设置板不画行间横线，七行等分板内高度，
+   压缩内距让语言行完整落进 400px 窗口；上下留白一致。 */
+.settings-overlay .setting-row {
+  flex: 1;
+  padding: 5px 0;
+  border-top: none;
+}
+
+.settings-overlay .board-glass {
+  padding-bottom: 5px;
 }
 
 .setting-row.inline {
@@ -410,4 +419,39 @@
   to {
     background: rgba(255, 255, 255, 0.16);
   }
+}
+
+/* PL029 语言三态：短标签分段，7 行内不撑高 */
+.lang-seg {
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--stroke, rgba(255, 255, 255, 0.2));
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lang-btn {
+  border: none;
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lang-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.lang-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.lang-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
 }

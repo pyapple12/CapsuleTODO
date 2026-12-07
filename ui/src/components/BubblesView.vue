@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { BubbleCaptureOutcome, BubbleItem, BubbleSnapshot } from "../../types";
 import DelButton from "./DelButton.vue";
+import { t } from "../i18n";
 import { rowMaskDead } from "../composables/useMaskDead";
 import { rowElById, pinLeaveHeight } from "../composables/useListRow";
 import { syncVeils } from "../composables/useVeils";
@@ -58,6 +59,7 @@ let confirmTimer = 0;
 let clearWidthTimer = 0;
 let clickTimer: number | undefined;
 let unlistenBubbleChanged: UnlistenFn | undefined; // 热键失焦刷新监听句柄（PL016.1）
+let unlistenLanguage: UnlistenFn | undefined; // 语言变化重拉预览（PL029）
 // 监听竞态防护标志（FIX006.4）：setup 层声明——生命周期钩子仅在 setup 同步上下文
 // 注册才生效（嵌套注册被 Vue 忽略 = 防护恒失效教训）
 let bubbleListenDisposed = false;
@@ -231,7 +233,7 @@ async function capture(): Promise<void> {
     await refresh();
   } catch (err) {
     console.error("捕获失败", err);
-    showError("捕获失败");
+    showError(t("bubbles.captureFail"));
   } finally {
     capturing.value = false;
   }
@@ -259,11 +261,11 @@ function resetClearButton(): void {
   if (!btn) return;
   btn.classList.remove("confirming");
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    btn.textContent = "一键清空";
+    btn.textContent = t("bubbles.clearAll");
     return;
   }
   const from = (btn as HTMLElement).offsetWidth;
-  btn.textContent = "一键清空";
+  btn.textContent = t("bubbles.clearAll");
   btn.style.width = "auto"; // 瞬时解锁量收起宽
   const to = (btn as HTMLElement).offsetWidth;
   animateClearWidth(from, to);
@@ -291,10 +293,10 @@ async function onClearClick(): Promise<void> {
     const btn = clearBtn.value as HTMLElement;
     btn.classList.add("confirming");
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      btn.textContent = `确认清空 ${items.value.length} 条？`;
+      btn.textContent = t("bubbles.clearConfirm", { count: items.value.length });
     } else {
       const from = btn.offsetWidth;
-      btn.textContent = `确认清空 ${items.value.length} 条？`;
+      btn.textContent = t("bubbles.clearConfirm", { count: items.value.length });
       animateClearWidth(from, btn.offsetWidth);
     }
     if (!btn.matches(":hover")) startClearTimeout();
@@ -323,7 +325,7 @@ async function onClearClick(): Promise<void> {
         // FIX007.7 + PATCH002.66：失败可见 + UI 回滚——行已动画塌缩，库未清空；
         // 不刷新会留下"假空"。listKey 强制重挂，清掉内联高度 / leave 类。
         console.error("清空失败", err);
-        showError("清空失败");
+        showError(t("bubbles.clearFail"));
         listKey.value += 1;
         await refresh();
       }
@@ -336,7 +338,7 @@ async function onClearClick(): Promise<void> {
   } catch (err) {
     // PATCH002.66：无行 / 减少动效分支与上方共用 showError（5s），不再直接常驻
     console.error("清空失败", err);
-    showError("清空失败");
+    showError(t("bubbles.clearFail"));
   }
 }
 
@@ -462,6 +464,18 @@ onMounted(() => {
       }
     })
     .catch((err) => console.error("bubble-changed 监听注册失败", err));
+  // 语言变化（PL029）：图片气泡预览由后端按语言派生，重拉当前列表。
+  listen("language-changed", () => {
+    void refresh(false);
+  })
+    .then((unlisten) => {
+      if (bubbleListenDisposed) {
+        unlisten();
+      } else {
+        unlistenLanguage = unlisten;
+      }
+    })
+    .catch((err) => console.error("language-changed 监听注册失败", err));
 });
 
 onUnmounted(() => {
@@ -475,6 +489,7 @@ onUnmounted(() => {
   pendingHandoff?.ghost.remove();
   pendingHandoff = null;
   unlistenBubbleChanged?.();
+  unlistenLanguage?.();
   rebuildObserver?.disconnect();
   unmountScrollKit();
   disposeEmptyState();
@@ -488,16 +503,16 @@ onUnmounted(() => {
            均换图标 + 50% 紫禁点（文案定案 2026-09-28；复制判别 2026-10-10） -->
       <button class="capture" :disabled="capturing || feedback !== ''" @click="capture">
         <span v-if="feedback === 'duplicate'" class="cap-idle">
-          <span class="cap-icon" v-html="CLIPBOARD_X_ICON"></span>重复捕获，无效！
+          <span class="cap-icon" v-html="CLIPBOARD_X_ICON"></span>{{ t("bubbles.duplicate") }}
         </span>
         <span v-else-if="feedback === 'copy'" class="cap-idle">
-          <span class="cap-icon" v-html="CLIPBOARD_CHECK_ICON"></span>已复制
+          <span class="cap-icon" v-html="CLIPBOARD_CHECK_ICON"></span>{{ t("bubbles.copied") }}
         </span>
         <span v-else-if="feedback === 'capture'" class="cap-idle">
-          <span class="cap-icon" v-html="CLIPBOARD_CHECK_ICON"></span>已捕获
+          <span class="cap-icon" v-html="CLIPBOARD_CHECK_ICON"></span>{{ t("bubbles.captured") }}
         </span>
         <span v-else class="cap-idle">
-          <span class="cap-icon" v-html="CLIPBOARD_ICON"></span>捕获剪贴板
+          <span class="cap-icon" v-html="CLIPBOARD_ICON"></span>{{ t("bubbles.capture") }}
         </span>
       </button>
       <!-- 一键清空：红染玻璃卡；0 气泡灰染 disabled -->
@@ -510,13 +525,13 @@ onUnmounted(() => {
         @mouseenter="onClearEnter"
         @mouseleave="onClearLeave"
       >
-        一键清空
+        {{ t("bubbles.clearAll") }}
       </button>
     </div>
     <Transition name="err">
       <p v-if="error" class="error">{{ error }}</p>
     </Transition>
-    <p v-if="showEmpty" class="empty">暂无气泡，点上方捕获剪贴板</p>
+    <p v-if="showEmpty" class="empty">{{ t("bubbles.empty") }}</p>
     <TransitionGroup
       ref="listEl"
       tag="ul"
@@ -537,7 +552,7 @@ onUnmounted(() => {
            本就是套件职责 -->
       <!-- 满仓警告：滚动容器内部首项，随内容滚动（V0.017 ⑧ 定案） -->
       <li v-if="hasWarning" key="__warn" class="full-warning">
-        气泡已经超过{{ maxBubbles }}个啦！都溢出来啦！(*ﾉωﾉ) EEK
+        {{ t("bubbles.warning", { max: maxBubbles }) }}
       </li>
       <li
         v-for="item in items"
@@ -548,7 +563,7 @@ onUnmounted(() => {
         @dblclick="onRowDblClick(item)"
       >
         <span class="b-text">{{ item.text }}</span>
-        <span v-if="item.has_image" class="note-dot" title="含图片"></span>
+        <span v-if="item.has_image" class="note-dot" :title="t('bubbles.hasImage')"></span>
         <DelButton
           :ref="(el) => setDelRef(item.id, el as InstanceType<typeof DelButton>)"
           :confirming="confirmingId === item.id"

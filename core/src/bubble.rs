@@ -6,6 +6,8 @@
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::locale::Locale;
+
 /// 气泡业务错误：捕获内容非法
 #[derive(Debug, Error)]
 pub enum BubbleError {
@@ -47,23 +49,32 @@ pub struct BubbleSnapshot {
     pub items: Vec<BubbleItem>,
 }
 
-/// 图片气泡占位文案（PL028 派生：不落库，按 image_origin + 落盘路径现算）。
-/// `origin = "file"` → `🖼️ 图片 <原名>`；`"screenshot"` → `🖼️ 截图 <stamp>`
-/// （stamp 从 `bubble_{stamp}_{n}` 文件夹名解析）；其余（paste / NULL）→ `🖼️ 图片`。
-pub fn image_placeholder(origin: Option<&str>, image_file: Option<&str>) -> String {
+/// 图片气泡占位文案（PL028 派生 / PL029 双语：不落库，按 image_origin + 落盘路径现算）。
+/// `origin = "file"` → `🖼️ 图片 <原名>` / `🖼️ Image <name>`；`"screenshot"` →
+/// `🖼️ 截图 <stamp>` / `🖼️ Screenshot <stamp>`；其余（paste / NULL）→
+/// `🖼️ 图片` / `🖼️ Image`。
+pub fn image_placeholder(locale: Locale, origin: Option<&str>, image_file: Option<&str>) -> String {
+    let image = match locale {
+        Locale::ZhCn => "图片",
+        Locale::EnUs => "Image",
+    };
+    let screenshot = match locale {
+        Locale::ZhCn => "截图",
+        Locale::EnUs => "Screenshot",
+    };
     match origin {
         Some("file") => match image_file
             .and_then(|rel| rel.rsplit_once('/').map(|(_, name)| name))
             .filter(|name| !name.is_empty())
         {
-            Some(name) => format!("🖼️ 图片 {name}"),
-            None => "🖼️ 图片".to_string(),
+            Some(name) => format!("🖼️ {image} {name}"),
+            None => format!("🖼️ {image}"),
         },
         Some("screenshot") => match screenshot_stamp(image_file) {
-            Some(stamp) => format!("🖼️ 截图 {stamp}"),
-            None => "🖼️ 截图".to_string(),
+            Some(stamp) => format!("🖼️ {screenshot} {stamp}"),
+            None => format!("🖼️ {screenshot}"),
         },
-        _ => "🖼️ 图片".to_string(),
+        _ => format!("🖼️ {image}"),
     }
 }
 
@@ -120,30 +131,66 @@ mod tests {
     fn image_placeholder_matches_origin() {
         assert_eq!(
             image_placeholder(
+                Locale::ZhCn,
                 Some("screenshot"),
                 Some("bubble_261009143205_1/snap_261009143205_1.png")
             ),
             "🖼️ 截图 261009143205"
         );
         assert_eq!(
-            image_placeholder(Some("file"), Some("bubble_261009143207_1/示例.png")),
+            image_placeholder(
+                Locale::ZhCn,
+                Some("file"),
+                Some("bubble_261009143207_1/示例.png")
+            ),
             "🖼️ 图片 示例.png"
         );
         assert_eq!(
-            image_placeholder(Some("paste"), Some("bubble_261009143208_1/pasted.png")),
+            image_placeholder(
+                Locale::ZhCn,
+                Some("paste"),
+                Some("bubble_261009143208_1/pasted.png")
+            ),
             "🖼️ 图片"
         );
-        assert_eq!(image_placeholder(None, None), "🖼️ 图片");
+        assert_eq!(image_placeholder(Locale::ZhCn, None, None), "🖼️ 图片");
+    }
+
+    #[test]
+    fn image_placeholder_is_bilingual() {
+        assert_eq!(
+            image_placeholder(
+                Locale::EnUs,
+                Some("screenshot"),
+                Some("bubble_261009143205_1/snap_261009143205_1.png")
+            ),
+            "🖼️ Screenshot 261009143205"
+        );
+        assert_eq!(
+            image_placeholder(
+                Locale::EnUs,
+                Some("file"),
+                Some("bubble_261009143207_1/example.png")
+            ),
+            "🖼️ Image example.png"
+        );
+        assert_eq!(image_placeholder(Locale::EnUs, None, None), "🖼️ Image");
     }
 
     #[test]
     fn image_placeholder_degrades_on_bad_folder() {
         // 文件夹名解析不出 12 位时间戳 → 不留伪造时间
         assert_eq!(
-            image_placeholder(Some("screenshot"), Some("bubble_bad_1/a.png")),
+            image_placeholder(Locale::ZhCn, Some("screenshot"), Some("bubble_bad_1/a.png")),
             "🖼️ 截图"
         );
-        assert_eq!(image_placeholder(Some("file"), Some("a.png")), "🖼️ 图片");
-        assert_eq!(image_placeholder(Some("screenshot"), None), "🖼️ 截图");
+        assert_eq!(
+            image_placeholder(Locale::ZhCn, Some("file"), Some("a.png")),
+            "🖼️ 图片"
+        );
+        assert_eq!(
+            image_placeholder(Locale::ZhCn, Some("screenshot"), None),
+            "🖼️ 截图"
+        );
     }
 }

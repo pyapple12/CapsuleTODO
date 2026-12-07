@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { UI_TEXT_MAX_LEN } from "../../types";
 import { shouldIgnoreImeEnter } from "../composables/imeEnter";
 import { useAutoHideError } from "../composables/useAutoHideError";
+import { t } from "../i18n";
 
 // 添加行（PL008.7 重构）：REC 按钮（average-swan-99 直引配方）+ plastic-parrot-88 输入框。
 // 回车/REC 双触发；空文本禁用；失败可见反馈（成功即清空并清除错误，沿 FIX001.5 模式）。
@@ -37,7 +38,7 @@ async function add(): Promise<void> {
     emit("added");
   } catch (err) {
     console.error("添加待办失败", err);
-    showError("添加失败！");
+    showError(t("add.fail"));
   } finally {
     busy.value = false;
   }
@@ -52,7 +53,7 @@ async function add(): Promise<void> {
         class="input"
         type="text"
         :maxlength="UI_TEXT_MAX_LEN"
-        placeholder="添加一条待办…"
+        :placeholder="t('add.placeholder')"
         @keydown.enter="onAddEnter"
       />
       <button class="btn-add" :disabled="busy || draft.trim().length === 0" @click="add">

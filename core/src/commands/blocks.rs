@@ -604,14 +604,14 @@ pub fn copy_payload(
             htmls.push(escape_html(&block.text).replace('\n', "<br>"));
             continue;
         }
-        texts.push("🖼 图片".to_string());
+        texts.push(crate::storage::DEGRADED_IMAGE_TEXT.to_string());
         let Some(rel) = rels.get(i).and_then(|rel| rel.as_deref()) else {
-            htmls.push("🖼 图片".to_string());
+            htmls.push(crate::storage::DEGRADED_IMAGE_TEXT.to_string());
             continue;
         };
         let abs = images_dir.join(rel);
         let Ok(bytes) = std::fs::read(&abs) else {
-            htmls.push("🖼 图片".to_string()); // 文件缺失 → 占位，不中断整体复制
+            htmls.push(crate::storage::DEGRADED_IMAGE_TEXT.to_string()); // 文件缺失 → 占位，不中断整体复制
             continue;
         };
         if first.is_none() {
@@ -620,14 +620,14 @@ pub fn copy_payload(
                 Ok(image) => first = Some(image),
                 Err(err) => {
                     crate::diag::warn_diag(&format!("复制首图解码失败（降级占位）：{err}"));
-                    htmls.push("🖼 图片".to_string());
+                    htmls.push(crate::storage::DEGRADED_IMAGE_TEXT.to_string());
                     continue;
                 }
             }
         }
         let len = bytes.len() as u64;
         if len > COPY_INLINE_MAX_ONE || inline_total + len > COPY_INLINE_MAX_ALL {
-            htmls.push("🖼 图片".to_string()); // 超限降级（免剪贴板爆量）
+            htmls.push(crate::storage::DEGRADED_IMAGE_TEXT.to_string()); // 超限降级（免剪贴板爆量）
             continue;
         }
         inline_total += len;
@@ -850,7 +850,7 @@ fn clone_blank_part(part: &Block) -> Block {
 }
 
 /// HTML → 段落/图片/远端占位段（note 粘贴与气泡捕获共用）：`data:` 直解入库；
-/// http(s) 图先落 `🖼 下载中…` 占位 + 返回 pending 任务；其他 scheme / 相对路径降级文本。
+/// http(s) 图先落 `🖼 …` 占位 + 返回 pending 任务；其他 scheme / 相对路径降级文本。
 /// 段落内残留换行按行再切（块不变量：文本段无换行）。返回与 parts 对齐的预览。
 pub(crate) fn html_parts(html: &str) -> (Vec<NotePastePart>, Vec<Option<Vec<u8>>>) {
     let mut parts: Vec<NotePastePart> = Vec::new();
@@ -1365,7 +1365,7 @@ fn emit_block_image_failed(
 /// 一整块乱码 → 用短占位；其余（http(s)/相对路径）原样留作文本链接。
 fn paste_fallback_text(src: &str) -> String {
     if src.starts_with("data:") {
-        "🖼 图片".to_string()
+        crate::storage::DEGRADED_IMAGE_TEXT.to_string()
     } else {
         src.to_string()
     }
@@ -1812,7 +1812,10 @@ mod tests {
         let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
         assert!(texts.contains(&"前文"));
         assert!(texts.contains(&"后文"));
-        assert!(texts.contains(&"🖼 图片"), "SVG 降级短占位");
+        assert!(
+            texts.contains(&crate::storage::DEGRADED_IMAGE_TEXT),
+            "SVG 降级短占位"
+        );
         assert!(blocks.iter().any(|b| b.image_path.is_some()));
     }
 
@@ -2089,6 +2092,6 @@ mod tests {
         let payload = copy_payload(&blocks, &rels, &dir).expect("坏图不得阻断文本复制");
         assert!(payload.text.contains("文本仍要复制"));
         assert!(payload.first.is_none());
-        assert!(payload.html.contains("🖼 图片"));
+        assert!(payload.html.contains(crate::storage::DEGRADED_IMAGE_TEXT));
     }
 }

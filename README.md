@@ -3,7 +3,7 @@
 **简体中文** | [English](#english)
 
 [![CI](https://github.com/pyapple12/CapsuleTODO/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-0.2.5-blue.svg)](../../releases)
+[![Version](https://img.shields.io/badge/Version-0.2.6-blue.svg)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows_10%2F11-0078D6.svg)](#-下载)
 [![Rust](https://img.shields.io/badge/Rust-1.99-orange.svg)](https://www.rust-lang.org)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](https://vuejs.org)
@@ -24,6 +24,7 @@
 ### ✨ 功能亮点
 
 - 🪟 **会呼吸的玻璃** —— 按需 DWM 亚克力（板开且聚焦时出现，收板/失焦即透明），主题可跟随系统或手动指定
+- 🌐 **中英双语** —— 设置板可切换 System / 中文 / EN；主窗与托盘提示即时切换，英文启动首帧不闪中文
 - ⚡ **顺手捕获** —— 任意软件中按全局热键（默认 `Ctrl+Alt+C`），选中文字或图片直接捕获（自动复制），内容落为气泡并自动去重
 - 🖼️ **图片气泡** —— 截图 / 图片文件也能收进气泡；单击看大图、双击用系统程序开原图，复制回保真
 - 📝 **待办清单** —— 单击勾选入档、双击行内改名、拖拽排序、详情板写图文笔记（一段一块、Ctrl+V 直接贴图、图块可拖拽、Ctrl+Enter 保存并关板；有笔记的行左上角红点提示）
@@ -35,7 +36,7 @@
 
 ### 📥 下载
 
-从 [Releases](../../releases) 下载 `CapsuleTODO_v0.2.5_win_x64.zip`，解压到任意目录，双击 `capsule-todo.exe` 即用——无需安装、不写注册表，首次运行自动在 exe 同级创建 `configs\` 与 `data\`。备份/迁移 = 拷走这两个文件夹。
+从 [Releases](../../releases) 下载 `CapsuleTODO_v0.2.6_win_x64.zip`，解压到任意目录，双击 `capsule-todo.exe` 即用——无需安装、不写注册表，首次运行自动在 exe 同级创建 `configs\` 与 `data\`。备份/迁移 = 拷走这两个文件夹。
 
 > 💡 Windows 10/11（64 位）。玻璃磨砂依赖系统合成器，部分 Win10 旧版本观感略有差异；macOS/Linux 适配在 Windows 版成熟后推进。
 
@@ -84,7 +85,8 @@ CapsuleTODO/
 │   │   ├── diag.rs            # 诊断日志（log / warn / console 三出口，落 data/todo.log）
 │   │   ├── dev_diag.rs        # dev-only 诊断插件（仅 dev-diag + debug 构建，release 不编译）
 │   │   ├── test_support.rs    # 测试辅助（临时图片目录 RAII，仅 cfg(test)）
-│   │   ├── settings.rs        # 设置持久化（位置 / 上限 / 热键 / 置顶 / 吸附 / 主题）
+│   │   ├── settings.rs        # 设置持久化（位置 / 上限 / 热键 / 置顶 / 吸附 / 主题 / 语言）
+│   │   ├── locale.rs          # 界面语言解析（中英两值 + 系统语言探测 + 守候判据）
 │   │   ├── paths.rs           # 运行时数据双落址（configs/ + data/ + data/images/ + 日志）
 │   │   ├── capture.rs         # 圈选捕获（剪贴板等待状态机 + 合成复制 + 终端守卫）
 │   │   ├── clipboard_image.rs # 剪贴板图片读写（编解码 + 文件引用 + 预览生成）
@@ -101,9 +103,10 @@ CapsuleTODO/
 │   ├── build.rs               # Tauri 构建脚本（dev-diag 内联 ACL）
 │   ├── icons/                 # 应用图标（五个 PNG + icon.ico + 设计源 + 生成脚本）
 │   ├── tests/                 # 集成测试（真实文件库探针 / 排序迁移 / 图标配置断言）
-│   ├── tauri.conf.json        # 窗口 / CSP / 打包配置
+│   ├── tauri.conf.json        # CSP / 打包配置（主窗改由 lib.rs 创建并注入首帧语言）
 │   └── tauri.dev.conf.json    # dev-only 配置（诊断 capability）
 ├── ui/                        # 🖼️ Vue 3 前端（只做展示，零业务逻辑）
+│   ├── src/i18n.ts            # 中英字典与语言入口（t / applyLocale / 注入首帧）
 │   ├── src/components/        # 三页签 + 详情板 + 共用块编辑器 / 气泡只读视图 + 设置板等组件
 │   ├── src/composables/       # 组合式逻辑（玻璃滑杆 / 整板阅读 / 罩死 / 拖拽 / 选区 …）
 │   ├── src/styles/            # 样式层（玻璃卡 / 清单 / 气泡 / 详情 / 归档 …）
@@ -132,8 +135,8 @@ CapsuleTODO/
 
 - ✅ 一期 —— 玻璃待办板（勾选入档 / 图文详情 / 拖拽排序）
 - ✅ 二期 —— 剪贴板气泡 + 全局热键 + 白板（含图片气泡、气泡 / 白板图文块）
-- ⏳ macOS / Linux 适配（下一件大事）
-- 🌐 多语言化 / i18n（后续工作，已登记待细化）
+- ✅ 多语言化 —— 中英双语 + 语言设置（V0.2.6 已完成）
+- ⏳ macOS / Linux 适配（暂缓）
 - 🔭 三期 —— AI 辅助规范待办（暂缓，仅记录）
 
 ### 📄 许可
@@ -161,6 +164,7 @@ A glassmorphic desktop TODO board that lives in the corner of your screen — no
 ### ✨ Highlights
 
 - 🪟 **Glass that breathes** — on-demand DWM Acrylic (only while a board is open and focused; transparent when closed or unfocused), theme follows the OS or a manual choice
+- 🌐 **Chinese + English** — switch System / 中文 / EN in Settings; the board and tray tips update instantly, and the English first frame never flashes Chinese
 - ⚡ **Frictionless capture** — press the global hotkey (default `Ctrl+Alt+C`) anywhere, even with text selected (auto-copy & capture); snippets land as bubbles, deduplicated automatically
 - 🖼️ **Image bubbles** — screenshots and image files land as bubbles too; click to view large, double-click to open the original, copy back faithfully
 - 📝 **Todo board** — one-click archive, inline rename (double-click), drag to reorder, rich text & image notes in the detail panel (one block per paragraph, Ctrl+V to paste images, drag image blocks, Ctrl+Enter to save and close; rows with a note show a red dot)
@@ -172,7 +176,7 @@ A glassmorphic desktop TODO board that lives in the corner of your screen — no
 
 ### 📥 Download
 
-Grab `CapsuleTODO_v0.2.5_win_x64.zip` from [Releases](../../releases), unzip anywhere, and run `capsule-todo.exe`. No installer, no registry writes — first launch creates `configs\` and `data\` next to the exe. To back up or migrate, just copy those two folders.
+Grab `CapsuleTODO_v0.2.6_win_x64.zip` from [Releases](../../releases), unzip anywhere, and run `capsule-todo.exe`. No installer, no registry writes — first launch creates `configs\` and `data\` next to the exe. To back up or migrate, just copy those two folders.
 
 > 💡 Windows 10/11 x64. The acrylic effect depends on the OS compositor; older Win10 builds may look slightly different. macOS/Linux support is planned after the Windows release matures.
 
@@ -269,8 +273,8 @@ CapsuleTODO/
 
 - ✅ Phase 1 — glass todo board (check, archive, rich-text detail, drag reorder)
 - ✅ Phase 2 — clipboard bubbles + global hotkey + whiteboard (incl. image bubbles, rich text + image blocks)
-- ⏳ macOS / Linux adaptors (next major item)
-- 🌐 Internationalization / i18n (registered for later)
+- ✅ Internationalization — Chinese + English UI with a language setting (V0.2.6, completed)
+- ⏳ macOS / Linux adaptors (deferred)
 - 🔭 Phase 3 — AI-assisted todo structuring (deferred, recorded only)
 
 ### 📄 License

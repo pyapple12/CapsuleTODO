@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { BlockView, NoteCopyBlockInput } from "../../types";
 import { useNoteSelection, type SelPoint } from "../composables/useNoteSelection";
 import { DIAG, dragDiag as diagLog } from "../dev/diagnostics";
+import { t } from "../i18n";
 
 // ===== 气泡详情只读块视图（PL028.7）=====
 // 与 BlockEditor 共用块 DOM / 选区视觉，但**不接编辑器**：文本块 = readonly textarea
@@ -530,7 +531,7 @@ onBeforeUnmount(() => {
     :class="{ 'cross-selecting': crossSelecting, 'has-selection': selecting }"
     @dragstart.prevent
   >
-    <p v-if="blocks.length === 0" class="bubble-blocks-empty">暂无内容</p>
+    <p v-if="blocks.length === 0" class="bubble-blocks-empty">{{ t("bubbleView.empty") }}</p>
     <div
       v-for="(block, i) in blocks"
       :key="block.id"
@@ -550,13 +551,13 @@ onBeforeUnmount(() => {
           <img
             class="note-block-img"
             :src="blockSrc(block)"
-            alt="气泡图片"
+            :alt="t('bubbleView.imageAlt')"
             draggable="false"
             @dblclick="onImageDblClick(block)"
             @error="onImageError(block)"
           />
         </div>
-        <p v-else class="note-block-broken">图片文件已移动或删除</p>
+        <p v-else class="note-block-broken">{{ t("block.brokenImage") }}</p>
       </template>
       <textarea
         v-else

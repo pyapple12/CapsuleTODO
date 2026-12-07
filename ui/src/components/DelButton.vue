@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from "vue";
+import { t } from "../i18n";
 
 // 删除按钮组件（PL008.6）：uiverse smart-emu-83 改造 Vue 化 + 二态盖翻确认全套
 // （V0.025–V0.028 定案形态：盖翻 0.5s + Delete 字渐隐 + 按压脉冲 + 200ms 执行窗口锁
@@ -78,7 +79,7 @@ onBeforeUnmount(() => {
     ref="root"
     class="del"
     :class="{ 'del-open': confirming, 'del-press': pressing }"
-    aria-label="删除"
+    :aria-label="t('del.aria')"
     @click.stop="onClick"
     @dblclick.stop
     @mouseleave="onMouseLeave"

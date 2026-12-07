@@ -57,7 +57,11 @@ const REGISTERED_COMMANDS = [
   "settings_set_snap_to_edge",
   "settings_get_theme",
   "settings_set_theme",
+  "settings_get_language",
+  "settings_set_language",
+  "effective_language",
   "tray_preview_resize",
+  "tray_menu_resize",
   "tray_menu_action",
   "main_hide_to_tray",
 ] as const;

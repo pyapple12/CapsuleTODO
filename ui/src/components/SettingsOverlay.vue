@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { bindOverlayState, syncVeils } from "../composables/useVeils";
+import { t, type LanguageMode } from "../i18n";
 
 // ===== 设置板（design panels.js setSettings + theme.js 1:1 移植）：主题双开关
 // （跟随系统 + 日夜切换）与气泡提醒数量步进（1~20，PL014.2 起落库持久化）。与归档
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   "update:alwaysOnTop": [value: boolean];
   "update:snapToEdge": [value: boolean];
   "update:theme": [value: number];
+  "update:language": [value: LanguageMode];
 }>();
 
 const props = defineProps<{
@@ -28,10 +30,42 @@ const props = defineProps<{
   snapToEdge: boolean;
   /** 主题三态（FIX013.2 持久化：0 跟随/1 浅/2 暗，父级持有落库） */
   theme: number;
+  /** 界面语言模式（PL029：system / zh-CN / en-US） */
+  language: LanguageMode;
+  /** 语言保存失败短错误（父级 10s 自隐） */
+  languageError?: string;
 }>();
 
 const overlay = ref<HTMLElement | null>(null);
 const isOpen = ref(false);
+
+/** 语言行三态（短标签，用户定案 System / 中文 / EN） */
+const languageOptions = computed<Array<{ value: LanguageMode; label: string }>>(() => [
+  { value: "system", label: t("settings.languageSystem") },
+  { value: "zh-CN", label: t("settings.languageZh") },
+  { value: "en-US", label: t("settings.languageEn") },
+]);
+const languageSaving = ref(false);
+
+/** 点语言段：同值 / 保存中忽略；父级保存完成后由 prop 变化解除锁。 */
+function pickLanguage(value: LanguageMode): void {
+  if (languageSaving.value || value === props.language) return;
+  languageSaving.value = true;
+  emit("update:language", value);
+}
+
+watch(
+  () => props.language,
+  () => {
+    languageSaving.value = false;
+  },
+);
+watch(
+  () => props.languageError,
+  (error) => {
+    if (error) languageSaving.value = false;
+  },
+);
 
 // 帘联动注册：设置板开 = 其余滑杆/三角吃帘
 bindOverlayState("settings", () => isOpen.value);
@@ -107,7 +141,7 @@ const daynightChecked = computed(() => {
   return themeIdx.value === 0 ? systemDark.matches : themeIdx.value === 2;
 });
 const daynightDesc = computed(() =>
-  themeIdx.value === 0 ? "跟随系统当前深浅自动切换" : "手动选择浅色或暗色",
+  themeIdx.value === 0 ? t("settings.daynightFollow") : t("settings.daynightManual"),
 );
 
 /** 档位应用与界面同步：data-theme 落根元素（跟随 = 移除），换档后粒子按新 accent 换色 */
@@ -194,7 +228,7 @@ onUnmounted(() => {
 
 const hotkeyText = ref("");
 const hotkeyRecording = ref(false);
-const hotkeyError = ref("");
+const hotkeyFailed = ref(false);
 let hotkeyRecordTimer = 0;
 
 /** 退出录制态并清计时器（FIX004.2：收板/切页签必须复位，否则 keydown capture
@@ -223,7 +257,7 @@ function armHotkeyRecordTimer(): void {
 }
 
 /** 进入录制态：全局 capture 阶段拦截下一个组合键（Esc 取消；3s 无操作自动结束）。
- * PATCH002.66：不清 hotkeyError——错误说明在录制提示后仍保留，取消即回来，保存成功才消失。
+ * PATCH002.66：不清 hotkeyFailed——错误说明在录制提示后仍保留，取消即回来，保存成功才消失。
  * PATCH002.85：先挂起当前全局热键，否则 OS 会先吃掉当前组合（Ctrl+Alt+C → Ctrl+C）。 */
 function startHotkeyRecord(): void {
   hotkeyRecording.value = true;
@@ -263,10 +297,10 @@ function onHotkeyKeydown(e: KeyboardEvent): void {
 async function saveHotkey(combo: string): Promise<void> {
   try {
     hotkeyText.value = await invoke<string>("settings_set_bubble_hotkey", { combo });
-    hotkeyError.value = "";
+    hotkeyFailed.value = false;
   } catch (err) {
     console.error("热键注册失败", err);
-    hotkeyError.value = "热键注册失败";
+    hotkeyFailed.value = true;
     // FIX015.26：后端 parse/save 早退恢复失败时的幂等兜底（后端已恢复则 no-op）。
     void invoke("settings_resume_bubble_hotkey").catch((resumeErr) =>
       console.error("热键失败后恢复失败", resumeErr),
@@ -333,23 +367,28 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
 
 <template>
   <!-- 右上角设置按钮：开板保色（.open），与归档按钮同款几何表现 -->
-  <button class="settingsButton" :class="{ open: isOpen }" aria-label="设置" @click="toggle">
+  <button
+    class="settingsButton"
+    :class="{ open: isOpen }"
+    :aria-label="t('settings.tooltip')"
+    @click="toggle"
+  >
     <svg class="settings-btn" xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960">
       <path
         fill="#B5BAC1"
         d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"
       ></path>
     </svg>
-    <span class="tooltip">设置</span>
+    <span class="tooltip">{{ t("settings.tooltip") }}</span>
   </button>
 
   <div ref="overlay" class="settings-overlay" :class="{ open: isOpen }" @mousedown="onOverlayDown">
     <div class="board-glass">
-      <p class="board-title">设置</p>
+      <p class="board-title">{{ t("settings.title") }}</p>
       <div class="setting-row inline">
         <div>
-          <p class="setting-name">跟随系统</p>
-          <p class="setting-desc">开启后主题随系统深浅自动切换</p>
+          <p class="setting-name">{{ t("settings.followSystem") }}</p>
+          <p class="setting-desc">{{ t("settings.followDesc") }}</p>
         </div>
         <div class="setting-control">
           <label class="switch">
@@ -360,7 +399,7 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
       </div>
       <div class="setting-row inline">
         <div>
-          <p class="setting-name">日夜切换</p>
+          <p class="setting-name">{{ t("settings.daynight") }}</p>
           <p class="setting-desc">{{ daynightDesc }}</p>
         </div>
         <div class="setting-control">
@@ -399,8 +438,8 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
       </div>
       <div class="setting-row inline">
         <div>
-          <p class="setting-name">窗口置顶</p>
-          <p class="setting-desc">关闭后板子允许被其他窗口遮挡</p>
+          <p class="setting-name">{{ t("settings.alwaysOnTop") }}</p>
+          <p class="setting-desc">{{ t("settings.alwaysOnTopDesc") }}</p>
         </div>
         <div class="setting-control">
           <label class="switch">
@@ -411,8 +450,8 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
       </div>
       <div class="setting-row inline">
         <div>
-          <p class="setting-name">贴边吸附</p>
-          <p class="setting-desc">拖到屏幕边缘 50px 内自动贴边停驻</p>
+          <p class="setting-name">{{ t("settings.snap") }}</p>
+          <p class="setting-desc">{{ t("settings.snapDesc") }}</p>
         </div>
         <div class="setting-control">
           <label class="switch">
@@ -423,13 +462,13 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
       </div>
       <div class="setting-row inline">
         <div>
-          <p class="setting-name">气泡提醒数量</p>
-          <p class="setting-desc">超过该数量时显示清理提醒</p>
+          <p class="setting-name">{{ t("settings.bubbleLimit") }}</p>
+          <p class="setting-desc">{{ t("settings.bubbleLimitDesc") }}</p>
         </div>
         <div class="setting-control stepper">
           <button
             class="stepper-btn"
-            aria-label="减少"
+            :aria-label="t('settings.decrease')"
             :disabled="maxBubbles <= 1"
             @click="step(-1)"
           >
@@ -438,7 +477,7 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
           <span class="stepper-value">{{ maxBubbles }}</span>
           <button
             class="stepper-btn"
-            aria-label="增加"
+            :aria-label="t('settings.increase')"
             :disabled="maxBubbles >= bubbleMaxLimit"
             @click="step(1)"
           >
@@ -448,12 +487,14 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
       </div>
       <div class="setting-row inline">
         <div>
-          <p class="setting-name">气泡捕获热键</p>
-          <p class="setting-desc" :class="{ 'is-error': hotkeyError && !hotkeyRecording }">
+          <p class="setting-name">{{ t("settings.hotkey") }}</p>
+          <p class="setting-desc" :class="{ 'is-error': hotkeyFailed && !hotkeyRecording }">
             {{
               hotkeyRecording
-                ? "按下新组合键（Esc 取消）"
-                : hotkeyError || "任意应用复制文本后按此键捕获"
+                ? t("settings.hotkeyRecording")
+                : hotkeyFailed
+                  ? t("settings.hotkeyFail")
+                  : t("settings.hotkeyDesc")
             }}
           </p>
         </div>
@@ -462,8 +503,38 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
           :class="{ recording: hotkeyRecording }"
           @click="startHotkeyRecord"
         >
-          {{ hotkeyRecording ? "录制中…" : hotkeyText || "未设置" }}
+          {{
+            hotkeyRecording
+              ? t("settings.hotkeyRecordingLabel")
+              : hotkeyText || t("settings.hotkeyNotSet")
+          }}
         </button>
+      </div>
+      <div class="setting-row inline">
+        <div>
+          <p class="setting-name">{{ t("settings.language") }}</p>
+          <p
+            class="setting-desc"
+            :class="{ 'is-error': !!languageError }"
+            :title="languageError || t('settings.languageDesc')"
+          >
+            {{ languageError || t("settings.languageDesc") }}
+          </p>
+        </div>
+        <div class="setting-control lang-seg" role="group" :aria-label="t('settings.language')">
+          <button
+            v-for="option in languageOptions"
+            :key="option.value"
+            type="button"
+            class="lang-btn"
+            :class="{ active: option.value === language }"
+            :disabled="languageSaving"
+            :aria-pressed="option.value === language"
+            @click="pickLanguage(option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
       </div>
     </div>
   </div>

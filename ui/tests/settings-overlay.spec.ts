@@ -34,6 +34,7 @@ describe("SettingsOverlay 热键失败恢复（FIX015.26）", () => {
         alwaysOnTop: false,
         snapToEdge: false,
         theme: 0,
+        language: "system",
       },
     });
     await flushPromises();
@@ -69,5 +70,33 @@ describe("SettingsOverlay 热键失败恢复（FIX015.26）", () => {
     await flushPromises();
 
     expect(resumeCalls).toBe(1);
+  });
+
+  it("语言行三态点击上抛 update:language", async () => {
+    const buttons = wrapper!.findAll(".lang-btn");
+    expect(buttons).toHaveLength(3);
+    await buttons[2]!.trigger("click");
+    const emitted = wrapper!.emitted("update:language") as Array<[string]>;
+    expect(emitted[0]![0]).toBe("en-US");
+  });
+
+  it("语言保存期间禁用三态，prop 变化后解锁", async () => {
+    const buttons = wrapper!.findAll(".lang-btn");
+    await buttons[2]!.trigger("click");
+    expect(buttons[0]!.attributes("disabled")).toBeDefined();
+    expect(buttons[1]!.attributes("disabled")).toBeDefined();
+    expect(buttons[2]!.attributes("disabled")).toBeDefined();
+
+    await wrapper!.setProps({ language: "en-US" });
+    expect(buttons[0]!.attributes("disabled")).toBeUndefined();
+  });
+
+  it("语言保存失败（languageError 到达）解除保存锁", async () => {
+    const buttons = wrapper!.findAll(".lang-btn");
+    await buttons[2]!.trigger("click");
+    expect(buttons[2]!.attributes("disabled")).toBeDefined();
+
+    await wrapper!.setProps({ languageError: "Language switch failed" });
+    expect(buttons[2]!.attributes("disabled")).toBeUndefined();
   });
 });

@@ -5,6 +5,7 @@ import type { TodoItem, TodoView } from "../../types";
 import { UI_TEXT_MAX_LEN } from "../../types";
 import DelButton from "./DelButton.vue";
 import NeonCheckbox from "./NeonCheckbox.vue";
+import { t } from "../i18n";
 import { rowMaskDead, syncMaskDead } from "../composables/useMaskDead";
 import { rowElById, pinLeaveHeight } from "../composables/useListRow";
 import { useEmptyState } from "../composables/useEmptyState";
@@ -516,7 +517,7 @@ onUnmounted(() => {
 
 <template>
   <section class="list">
-    <p v-if="showEmpty" class="empty">暂无待办，添加一条吧</p>
+    <p v-if="showEmpty" class="empty">{{ t("todo.empty") }}</p>
     <!-- board-read/glass-scroll 写进静态 class（沿 #bubble-list / #detail-note 先例）：
          空态切换等结构重建时新元素**天生带套件类**，不留"类缺席 → 原生滑轨现形"的
          空窗；套件挂载只是幂等补挂（拖拽收场不再重建 <ul>） -->
@@ -557,13 +558,13 @@ onUnmounted(() => {
             @confirm="onConfirm(item)"
             @leave="onCancel(item)"
           />
-          <span v-if="item.has_note" class="note-dot" title="有笔记"></span>
+          <span v-if="item.has_note" class="note-dot" :title="t('todo.hasNote')"></span>
         </div>
         <p v-if="item.age_level === 'Yellow'" class="age-alert age-alert--yellow">
-          已超过24小时了哦&nbsp;&nbsp;｜ω･) WATCHING
+          {{ t("todo.ageYellow") }}
         </p>
         <p v-else-if="item.age_level === 'Red'" class="age-alert age-alert--red">
-          2天都过去了哟&nbsp;&nbsp;( ﾟдﾟ) …… 大懒虫
+          {{ t("todo.ageRed") }}
         </p>
       </li>
     </TransitionGroup>

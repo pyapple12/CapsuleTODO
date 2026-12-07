@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { TodoItem } from "../../types";
 import DelButton from "./DelButton.vue";
 import NeonCheckbox from "./NeonCheckbox.vue";
+import { t } from "../i18n";
 import { useBoardRead } from "../composables/useBoardRead";
 import { useGlassBar } from "../composables/useGlassBar";
 import { rowElById, pinLeaveHeight } from "../composables/useListRow";
@@ -290,7 +291,7 @@ watch(
     class="deleteButton"
     :class="{ open: isOpen, leaving: btnLeaving, entering: btnEntering }"
     :hidden="btnHidden"
-    aria-label="Archive"
+    :aria-label="t('archive.tooltip')"
     @click="toggle"
   >
     <svg class="bin" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
@@ -302,15 +303,15 @@ watch(
         d="M0 2a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1v7.5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 1 12.5V5a1 1 0 0 1-1-1zm2 3v7.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V5zm13-3H1v2h14zM5 7.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5"
       ></path>
     </svg>
-    <span class="tooltip">归档</span>
+    <span class="tooltip">{{ t("archive.tooltip") }}</span>
   </button>
 
   <div ref="overlay" class="archive-overlay" :class="{ open: isOpen }" @mousedown="onOverlayDown">
     <div class="board-glass">
       <p class="board-title title-plate">
-        已完成 <span class="archive-count">{{ items.length }}</span>
+        {{ t("archive.completed", { count: items.length }) }}
       </p>
-      <p v-if="showEmpty" class="empty">暂无已完成，去清单勾一条吧</p>
+      <p v-if="showEmpty" class="empty">{{ t("archive.empty") }}</p>
       <!-- 裁剪层（只负责把列表的负外边距溢出裁掉；浮钮是玻璃卡的子元素，
            玻璃卡自己一旦裁剪就会把"滑到底部"的 thumb 切掉 → 故裁剪下沉到这一层） -->
       <div class="board-clip">

@@ -2,6 +2,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BubbleItem, NoteBlock, TodoItem } from "../types";
+import { PENDING_IMAGE_TEXT } from "../types";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -57,7 +58,7 @@ const IMAGE_LAST_BLOCKS: NoteBlock[] = [
   { id: 42, kind: "Image", text: "", image_path: "C:/tmp/last.png" },
 ];
 
-const PENDING_TEXT = "🖼 下载中…";
+const PENDING_TEXT = PENDING_IMAGE_TEXT;
 const PENDING_BLOCKS: NoteBlock[] = [
   { id: 71, kind: "Text", text: PENDING_TEXT, image_path: null },
   { id: 72, kind: "Text", text: "尾", image_path: null },
@@ -1062,7 +1063,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
 
   it("保存响应把占位 Text 规范化为 Image 时同步 kind/text（FIX019.1）", async () => {
     const pending: NoteBlock[] = [
-      { id: 51, kind: "Text", text: "🖼 下载中…", image_path: null },
+      { id: 51, kind: "Text", text: PENDING_TEXT, image_path: null },
       { id: 52, kind: "Text", text: "尾", image_path: null },
     ];
     wrapper = mount(DetailOverlay, {
@@ -1102,7 +1103,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
 
   it("保存响应不覆盖用户已改的占位文本（FIX019.1）", async () => {
     const pending: NoteBlock[] = [
-      { id: 61, kind: "Text", text: "🖼 下载中…", image_path: null },
+      { id: 61, kind: "Text", text: PENDING_TEXT, image_path: null },
       { id: 62, kind: "Text", text: "尾", image_path: null },
     ];
     wrapper = mount(DetailOverlay, {
