@@ -120,7 +120,6 @@ CapsuleTODO/
 ├── configs/                   # ⚙️ 运行时设置 config.json（gitignore，运行时自建）
 ├── data/                      # 🗄️ 运行时数据 todo.db + images/ + todo.log（gitignore，运行时自建）
 ├── AGENTS.md                  # 📐 工程规范与协作纪律
-├── CapsuleTODO_plan.md        # 🗺️ 总体规划与分期
 ├── z.plan.md                  # 📋 专题方案与全量审计归档
 ├── x.progress.md              # ✅ 任务清单与进度
 ├── y.problems.md              # 🐞 问题与远期改进备忘录
@@ -139,7 +138,6 @@ CapsuleTODO/
 - ✅ 多语言化 —— 中英双语 + 语言设置（V0.2.6 已完成）
 - ✅ 固定暗色外观 + 浮板失焦自动收（V0.2.7 已完成）
 - ⏳ macOS / Linux 适配（暂缓）
-- 🔭 三期 —— AI 辅助规范待办（暂缓，仅记录）
 
 ### 📄 许可
 
@@ -260,7 +258,6 @@ CapsuleTODO/
 ├── configs/                   # ⚙️ runtime settings config.json (gitignored, auto-created)
 ├── data/                      # 🗄️ runtime data todo.db + images/ + todo.log (gitignored, auto-created)
 ├── AGENTS.md                  # 📐 engineering conventions & collaboration discipline (Chinese)
-├── CapsuleTODO_plan.md        # 🗺️ product plan & phases (Chinese)
 ├── z.plan.md                  # 📋 specs & full audit archive
 ├── x.progress.md              # ✅ task list & progress
 ├── y.problems.md              # 🐞 issues & future improvements memo
@@ -279,7 +276,6 @@ CapsuleTODO/
 - ✅ Internationalization — Chinese + English UI with a language setting (V0.2.6, completed)
 - ✅ Fixed dark look + focus-loss auto-close (V0.2.7, completed)
 - ⏳ macOS / Linux adaptors (deferred)
-- 🔭 Phase 3 — AI-assisted todo structuring (deferred, recorded only)
 
 ### 📄 License
 

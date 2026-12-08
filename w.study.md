@@ -72,4 +72,4 @@ import chimeUrl from "../assets/house_alarm-clock_loud.mp3";
 
 ## 5. 与其他项目对比
 
-（历史占位）与 CapsulePulse 的同源关系、技术栈对照见 `CapsuleTODO_plan.md` §9 与 `AGENTS.md`；2026-10 起另有外部参考仓库 **Atrium Desktop**（C++20 + Win32 + D3D11 + DirectComposition 的 Windows 桌面外壳，仅本地 `.reference/atrium-desktop` 研究、不入库），正式对比结论暂不落本文。
+（历史占位）与 CapsulePulse 的同源关系、技术栈对照见 `AGENTS.md`；2026-10 起另有外部参考仓库 **Atrium Desktop**（C++20 + Win32 + D3D11 + DirectComposition 的 Windows 桌面外壳，仅本地 `.reference/atrium-desktop` 研究、不入库），正式对比结论暂不落本文。
