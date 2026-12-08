@@ -2625,6 +2625,7 @@ defineExpose({ flush, reload, deactivate });
       v-for="(block, i) in blocks"
       :key="block._key"
       class="note-block"
+      :data-leaving="leavingKey === block._key ? '1' : undefined"
       :class="{
         'note-block-image': block.kind === 'Image',
         'note-block-selected': selectedKey === block._key,

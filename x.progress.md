@@ -1171,6 +1171,57 @@
 
 （PL029 已完成，2026-12-07，随 V0.2.6 发布；全组 13/13 勾选。）
 
+### PATCH005: 维护批（拖拽离场标记 / 层级令牌） [plan#PATCH005]
+
+> 来源：`y.problems.md` #27（`data-leaving` 统一）/ #19（`--z-drag` 令牌）；2026-12-07 用户选定维护批；**2026-12-08 实现完成，门禁全绿，live 待用户签认**。范围 = 前端拖拽离场判定与三处层级魔数；零 Rust / 零业务行为变化、零用户可见变化。
+> 不纳入：#14 / #24 / #25 / #26（条件豁免 T65–T68 已关闭）；#20 / #17（条件豁免 T69–T70 已关闭）；触发条件到达时重评。发版另定。
+>
+> **验证记录（2026-12-08）**：代码与测试已落——`ui/tests/drag-leaving.spec.ts`、`bubbles-view.spec.ts` 清空标记、`detail-overlay.spec.ts` BlockEditor `data-leaving` 用例；前端 **215 测试 / 36 文件**、`vue-tsc`、`npm run build`、`npm run build:diag`、prettier 全绿；Rust 无改动复跑 `cargo test --lib` 356 / dev-diag 356、fmt / clippy（默认 + dev-diag）通过；`ui/src/styles` 已无裸 `z-index: 5`。**live 已验收（2026-12-08 用户签认：清单/气泡拖拽、气泡清空、待办删除、mousedown 先于离场竞态通过；详情图块可选跳过）。**
+
+#### 阶段 A：helper 与判据
+
+- [x] PATCH005.1 [P2] `data-leaving` helper / 判据 / 单测 —— 做法：`ui/src/composables/useListRow.ts` 新增 `markLeaving(el)`（`dataset.leaving = "1"`）与 `clearLeaving(el)`（移除 `data-leaving`，并清掉 `pinLeaveHeight` 钉的内联 `height` / `box-sizing`）；`pinLeaveHeight(el)` 内调用 `markLeaving`；同步模块头与 `pinLeaveHeight` JSDoc（钉高 + 写标记；`clearLeaving` 只恢复 `pinLeaveHeight` 造成的 `height` / `box-sizing`，不清其它内联样式）；`ui/src/composables/useDragReorder.ts::isLeavingRow` 改为 `el.matches('[data-leaving="1"]')` 并 **export**，删除 `.leaving` / `.todo-leave-active` / `.note-block-leaving` 类名表、同步模块头注释。验证：新增 `ui/tests/drag-leaving.spec.ts`——`markLeaving` / `clearLeaving` 属性与内联样式真值（`data-leaving`、`style.height`、`style.boxSizing`）；`isLeavingRow` 属性命中 / 旧类不再命中；`isLeavingRow` 导出可被测试直接调用；`vue-tsc`。
+
+#### 阶段 B：组件接线与取消/清空路径
+
+- [x] PATCH005.2 [P2] 组件接线 + 取消/清空回归 —— 做法：`ui/src/components/TodoList.vue` / `ui/src/components/BubblesView.vue` / `ui/src/components/ArchiveOverlay.vue` 的 TransitionGroup 保留 `@before-leave="pinLeaveHeight"`，三者都补 `@leave-cancelled="clearLeaving"`（导入 `clearLeaving`）；`ui/src/components/BlockEditor.vue` 的 `.note-block` 增 `:data-leaving="leavingKey === block._key ? '1' : undefined"`，保留 `.note-block-leaving` 仅作视觉类；**`ui/src/components/BubblesView.vue::onClearClick` 的 `rows.forEach` 手工退场循环同步调用 `markLeaving(li)`**（该路径的 `.todo-leave-active` 自带 `pointer-events:none`，标记是拖拽引擎的防御层，不是唯一保护；真实竞态是 mousedown 先于清空开始）。验证：`ui/tests/drag-leaving.spec.ts`——BubblesView 组件级只断言清空后行带 `data-leaving="1"`（jsdom 直接 dispatch 不能冒充指针命中）；拖拽级必须按“正常行 mousedown → 250ms 内触发删除/清空 → advance 到长按到点 → 断言未起拖”顺序，Host 挂 `App` 或显式 `useDragReorder()`；`clearLeaving` 用纯函数单测断言 `data-leaving` / `height` / `box-sizing` 恢复；列表 `@leave-cancelled` 用直接触发 hook 的测试或 live 验证，不把 jsdom 320ms 内重加 item 作为唯一证据；BlockEditor 例外：`.note-block-leaving` 无 pointer-events 屏蔽，可直接在 180ms 删除动效内 mousedown；触发删除后先 `await nextTick()` 再读 `data-leaving` / mousedown（Vue 绑定晚一拍），再 `Ctrl+Z` / `undoSeq` 取消，断言属性移除、未起拖、块可拖；三域 live 同顺序。
+
+#### 阶段 C：层级令牌
+
+- [x] PATCH005.3 [P3] `--z-drag` 令牌统一 —— 做法：`ui/src/styles/glass.css` 的 `:root` 令牌表增 `--z-drag: 5;`（注释：拖拽行重挂 `#board` 后须高于详情板 z3 与三角 / 浮钮 z4）；`ui/src/styles/todos.css`、`ui/src/styles/bubbles.css`、`ui/src/styles/detail.css` 三处 `.dragging` 的 `z-index: 5` 改 `z-index: var(--z-drag, 5)`（保留 5 回退，防托盘窗共享样式未定义令牌）；同步 `detail.css` 注释改为引用 `--z-drag`、删除旧行号 / 硬编码 5。验证：用 `grep` 工具/IDE 全仓搜索 `ui/src/styles` 的 `z-index: 5`（不要依赖 PowerShell 的 `grep -R` 与 `\s` 语法）；静态用例（建议并入 `note-drag-guard.spec.ts`）用正则断言 `glass.css` 的 `--z-drag:\s*5`、三个样式文件的 `z-index:\s*var\(--z-drag,\s*5\)` 且无裸 `z-index:\s*5`；`npm test` + `vue-tsc` + `npm run build`；三域 live 拖拽浮起层级观感不变。
+
+#### 阶段 D：回归与收口
+
+- [x] PATCH005.4 [P2] 回归、文档与版本 —— 做法：全量前端门禁（`npm test`、`vue-tsc`、`npm run build`、`npm run build:diag`、prettier、`git diff --check`）；Rust 无改动，按项目门禁如实记录（默认 / dev-diag 的 fmt / clippy / test / doc 可照跑）；live 三域拖拽 + 清空集体退场 + 取消离场 + z 序回归（清空/离场竞态按“mousedown 先于离场”顺序验证）；收口时回填 `z.plan` PATCH005 状态 ✅、勾选本组、`y.problems` #27 / #19 回改闭环，并按用户节奏推进版本号与发布。观察项（非本批修复）：`BubblesView` 清空成功但随后 `bubble_list` 刷新失败时，行可能保留塌缩高度与 `data-leaving`（`refresh()` 内部吞错，属既有异常态）；本批只保证该状态下不可拖，不扩展清空重试逻辑。验证：门禁全绿 + live 用户确认；`z.plan` / `x.progress` / `y.problems` 三处状态一致。
+
+（PATCH005 已完成，2026-12-08；全组 4/4 勾选；live 已验收。）
+
 ## 未完成
 
-（暂无）
+### PL030: 固定玻璃暗色外观，移除主题设置与主题判断 [plan#PL030]
+
+> 来源：z.plan 附录 PL030（2026-12-08 立项）。范围 = 主题 UI / 状态 / CSS / Rust 设置与 DWM；零数据库 schema、零玻璃配方结构改动。**当前不单独发版**；本批修改版本线为 `0.2.7`。
+> 开工前置：PATCH005 代码/测试/文档与 PL030 规划文档当前未提交，先由用户提交基线并确认工作区干净，再开 PL030.1。
+> `design/` 实验场保留主题三态作历史对照；`glass.css` 单一来源声明与 `design/README` 落地规则同步改写，不迁主题控件。
+
+#### 阶段 A：固定暗色令牌
+
+- [ ] PL030.1 [P1] 暗色令牌单源化 —— 做法：`ui/src/styles/glass.css` 将 `:root[data-theme="dark"]` 的暗色值直接放进唯一 `:root`（accent `#c0b0fd`、ink `#f5f5f7`、`--glass-bg: rgba(0,0,0,0.3)`、`--glass-bg-strong: rgba(0,0,0,0.25)`、`--glass-focus-bg: var(--glass-bg)`、`--panel-veil: rgba(0,0,0,0.12)`、`--glass-stroke: …0.28`、`--panel-bg: rgba(255,255,255,0.14)`、`--panel-stroke: …0.14`、`--panel-shadow: rgba(0,0,0,0.566) 1.7px 1.7px 4px`、`--text-shadow: 0 1px 3px rgba(0,0,0,0.4)`、`--glass-highlight` / `--rim-light` / `--shadow-candy` / `--glider-bg` / `--rec-frame` 取暗色块原值）；删除 `@media (prefers-color-scheme: dark)` 与 `:root[data-theme="dark"]` 整块；其余共用令牌不动；**头部「单一来源 = design/glass.css」声明改为「APP 固定暗色分支，design 实验场保留三态作历史对照，不再 1:1 同步主题；玻璃几何/配方仍以 design 为参考」，第 6 行「仅三处」改「主题分叉 + 三处运行环境差异」、第 9–10 行头部③与第 54–55 行「与 design glass.css 同构」改固定暗色**；清理令牌注释 `--glass-bg-strong`「深浅主题同值」/ 头部③「深浅主题同值」/ PATCH002.67「只暗色生效，浅色保持原样」/ `--input-focus-ring`「随主题 accent」/ `--check-*`「不随主题换色」/ 暗色块「跟随系统 + 手动暗色双块」与「与 design glass.css 同构」/「设置板日夜开关落位」；`App.vue` scoped 第 658–659 行「浅白/暗黑双主题」「聚焦态纱退 0%」与第 690–691 行注释同步改固定暗色。验证：静态用例断言 `glass.css` 无 `prefers-color-scheme` / `data-theme`，`:root` 含固定暗色值且无「深浅主题」注释；`npm run build`。
+
+#### 阶段 B：设置板五行
+
+- [ ] PL030.2 [P1] 删除主题两行与主题开关样式 —— 做法：`SettingsOverlay.vue` 删除「跟随系统」段与「日夜切换」段（含 `theme-switch` 整段 DOM）、`systemDark` / `systemTick` / `themeIdx` / `followChecked` / `daynightDisabled` / `daynightChecked` / `daynightDesc`、`applyTheme` / `saveTheme` / `onFollowChange` / `onDaynightChange` / `onSystemChange` 及 systemDark 监听；删除 theme prop / `themeChanged` / `update:theme` emit；`ui/src/styles/settings.css` 删除全部 `.theme-switch*` 规则与 reduced-motion 中相关选择器，**保留 `.switch`（置顶/吸附仍在用）与 reduced-motion 的 `.switch .slider` 两条**；**注释同步**：`SettingsOverlay.vue` 顶部「主题双开关」改「设置行」，theme prop / 状态段 / watch / `saveTheme` / `onSystemChange` 注释随代码块删改；`settings.css` 头部「共七行」/ 第 6–7 行「大控件（日夜开关）」「小控件行（跟随系统/步进）」/ 第 32–33 行「跟随系统（inline-block）与日夜（inline 包块）」/ `.setting-row`「设置板七行」/ PL029「七行整定」/ `.theme-switch` 段注释 / `.switch`「跟随系统开关」改「通用开关（置顶/吸附）」/ reduced-motion「双开关动效全关」/ `.lang-seg`「7 行内不撑高」统一改五行/通用开关口径；`i18n.ts` 删除 `settings.followSystem` / `followDesc` / `daynight` / `daynightFollow` / `daynightManual` 中英 key 各 5 条（预算表只删 `settings.followSystem` / `followDesc` 两项，`daynight*` 不在预算表；**预算测试 `(en[key] ?? "").length` 对缺 key 空值通过，key 不存在必须靠 `i18n.spec` 的 `Object.keys` 断言**）；设置板保留 5 行（置顶 / 吸附 / 气泡上限 / 热键 / 语言），沿用 PATCH005 的 flex 均分 + 5px padding + 无横线，live 若过散只调行高/间距、不加 overflow。验证：`settings-overlay.spec` 断言仅 5 行、无 `.theme-switch`、无主题文案；`i18n.spec` 预算同步且断言 5 个主题 key 不存在；`vue-tsc` + `npm test`。
+
+#### 阶段 C：前端主题状态链
+
+- [ ] PL030.3 [P1] 删除前端 theme 状态与命令 —— 做法：`App.vue` 删 `theme` ref（含第 275 行「主题三态」注释）、`settings_get_theme` 拉取、`prefs-changed` 中 theme 赋值、`v-model:theme`、`@theme-changed`；模板「设置板（PL014 前置）：齿轮开合 + 主题双开关 + 气泡提醒步进」删「主题双开关」；**`titleFX.refresh` 明确删除**：`initTitleParticles` 返回 `{ destroy }`，App 的 `titleFX` 类型去掉 `refresh`；`titleParticles.ts` 删除 `refresh` 实现，并改三处注释：第 19 行函数文档「返回 refresh（主题换色重读参数…）与 destroy」改为只返回 destroy；第 68 行 `readThemeParams` 注释「主题参数重读」改「读取玻璃令牌」；第 101 行 `build()` 内「随主题换色自动跟随」改「随玻璃令牌自动跟随」；`readThemeParams` 保留（`build()` 仍调用），命名保留、不建议为改名扩大 diff；`ui/types.ts` 的 `PrefsView.theme` 删除；`mock-invoke.ts` 删 `MOCK_THEME` / `settings_get_theme` / `settings_set_theme`；`mock-command-parity` 删两条命令；`app-focus.spec` / `app-language.spec` / `settings-overlay.spec` 清理 theme mock / prop。验证：`ui/` 内搜索 `settings_get_theme|settings_set_theme|PrefsView.*theme|titleFX.*refresh` 零残留（`design/` 实验场除外）；`npm test` + `vue-tsc` + `npm run build`。
+
+#### 阶段 D：Rust 设置与 DWM 固定暗色
+
+- [ ] PL030.4 [P1] 删 theme 字段/命令/判断，DWM 固定暗色 —— 做法：`core/src/settings.rs` 删 `WindowSettings.theme`、`default_theme`、`clamp_theme`、load 主题钳制、主题测试，所有 `WindowSettings` 字面量删 `theme`，模块头 / struct doc / load 注释同步删「主题三态」；**旧 config 的 `theme` 由 serde 未知字段忽略，无需迁移**，补用例覆盖 `theme: 2` 正常加载、`theme: 9` 忽略、`theme: "dark"` 忽略、保存后无 theme；原 `theme_overflow_u8_is_strict_error` 删除（越界 theme 不再报错属预期）；`commands/settings.rs` 删 `settings_get_theme` / `settings_set_theme` / `settings_set_theme_core`、`PrefsSnapshot.theme`、theme 测试与 `clamp_theme` import，契约测试改两字段并断言 JSON 不含 `"theme"`，**保留 `Manager` / `Emitter` / `State`（`Manager` 仍用于 `settings_set_always_on_top` 的 `get_webview_window`）**；`commands/window.rs` 删设置锁 / `system_dark` / `is_dark` / `use super::AppContext;`，**保留 `Manager`（仍用 `get_webview_window`）**，开板直接 `apply_frame_style(&window)`，FIX014.24 注释改固定暗色；`glass_backdrop.rs` 删 `is_dark` 与整个 `#[cfg(test)] mod tests`，`apply_frame_style_raw` 去掉 `dark` 参数并固定 `let dark_flag: u32 = 1;`，`apply_frame_style(window)` 去 `dark` 参数、非 Windows 空桩同步，模块头「观感由系统按主题定」、raw 注释、公开 `apply_frame_style` 注释「深色模式声明 + 边框隐藏」改固定深色口径，第 73 行 `DWMWCP_ROUND`「半径随系统主题」**必改**「系统标准圆角」（清零层要求 `core/src` 无「主题」）；`lib.rs` `save_window_position` 删 theme、`generate_handler!` 删两命令、setup 删 `system_dark` / `saved.theme` / `is_dark`，**保留 `WindowEvent::ThemeChanged(_)`**（不再读设置，`theme` 参数改 `_`）并始终重声明 `apply_frame_style(&window)`，setup FIX014.43 与 ThemeChanged FIX014.24 注释同步改写为「系统外观变化」口径（事件名 `ThemeChanged` 保留）。验证：`cargo fmt` / clippy 默认 + dev-diag / test 默认 + dev-diag / doc / `check --release --locked`；旧 config 三形态用例；`core/src` 内 grep 无 `is_dark|system_dark|apply_frame_style.*dark|clamp_theme|settings_get_theme|settings_set_theme`。
+
+#### 阶段 E：测试、文档与收口
+
+- [ ] PL030.5 [P2] 测试 / 文档 / 豁免 / live —— 做法：前端补设置板 5 行与无主题项用例、新增 `ui/tests/theme-fixed.spec.ts`（或等价静态用例），用 `import.meta.glob("../src/styles/glass.css", { query: "?raw", import: "default", eager: true })` 读取，断言 `:root` 含 `--glass-bg: rgba(0, 0, 0, 0.3)` 等固定值、全文无 `prefers-color-scheme` / `data-theme`；全量 `npm test` / `vue-tsc` / `build` / `build:diag` / prettier / `git diff --check`；`AGENTS.md` 更新技术栈（「窗口一次性整定深色模式声明」改「窗口创建时固定深色声明，系统外观变化时重声明」，「背板基调对齐主题」改固定深色，「前端 30% 分态纱保留（聚焦纱退 0%）」改「固定 30% 黑纱（聚焦/失焦同值）」）、settings 目录树、容错白名单（**保留 max_bubbles 条目，仅删 theme 扩围句与 `clamp_theme` 引用**；主题/DWM 锁失败整条删）、固定暗色环境说明；`README.md` 当前功能**改写**为固定暗色（中英第 22/26/162/166 行；中文「固定暗色玻璃」、英文「a fixed dark glass look」并融入整段，删「跟随系统/手动指定」），目录树 settings.rs 删「主题 / theme」（第 88/228 行），徽章/下载链接不动（未发版）；`release/README.md` 的当前设置表、版本脚注、v0.2.7 更新日志与 `release/notes/v0.2.7.*` 推迟到 0.2.7 发版准备，PL030.5 不改；`CapsuleTODO_plan.md` 第 12/86 行改固定暗色；`z.plan` §四 T30 实施后标「已失效（PL030 删除主题开关）」；`y.problems` 第 257 行保留原句「沿 theme 三态先例 FIX013.2」并加注「theme 三态已由 PL030 移除，后续沿设置持久化六点先例」；`design/README.md` 第 3 行「基准 = 现行 APP 1:1 复刻」加注主题三态为实验场历史对照、第 9–11 行基准配方读数补注「浅色仅实验场历史对照」、第 24 行保留三态、第 49 行落地规则改「落回 ui/ 只取暗色」；`i18n.spec` 断言 5 个主题 key 不在两字典；代码行号仅作锚点，删除块后按文本重核；三层残留扫描（文件级清单优先、grep 兜底；具体清单 + 中文「主题」/小写 `theme` + 英文文案组 `Follow system|Theme follows|The theme can|Light / dark|Following system|Manual light or dark` 兜底见 z.plan §5；`ThemeChanged` / `readThemeParams` / 「系统外观变化」例外；大小写敏感；`system_dark` / `apply_frame_style.*dark` 同类清零；测试反证字符串 / 方案正文 / `CapsuleTODO_plan` PL030 段 / 历史日志 / `release/README` 当前设置段与脚注（待 0.2.7 发版准备） / `release/notes` / design 说明 / 历史备注排除）；live：系统浅色时验证应用固定暗色、开板 DWM 暗色；系统深色时不切系统设置，改以 `ThemeChanged` 代码走查 + 用户日常复核覆盖；设置板 5 行完整且在 300×400 内不溢出、旧 config 可启动。验证：门禁全绿 + live 用户确认；**不推进版本 / tag / Release**。
+
+（PL030 当前不单独发版；本批修改版本线为 `0.2.7`。）

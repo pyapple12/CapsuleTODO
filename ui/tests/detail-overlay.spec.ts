@@ -1685,6 +1685,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     await flushPromises();
     expect(Element.prototype.animate).toHaveBeenCalled();
     expect(wrapper.findAll(".note-block-image")).toHaveLength(1);
+    expect(wrapper.find(".note-block-image").attributes("data-leaving")).toBe("1");
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true }));
     await flushPromises();
@@ -1693,6 +1694,7 @@ describe("DetailOverlay 组件级交互（FIX014.35）", () => {
     finishDelete();
     await flushPromises();
     expect(wrapper.findAll(".note-block-image")).toHaveLength(1);
+    expect(wrapper.find(".note-block-image").attributes("data-leaving")).toBeUndefined();
   });
 
   it("删除动效中关板，settle 仍按旧条目落库", async () => {

@@ -158,7 +158,7 @@
    被拖行重挂卡片层浮起——translateY 跟指针 + 放大 1.03 由 JS 内联合成（不得挂
    transition，须 1:1 跟手），这里只管压层/落影加深/抓手；其余行 .shifting 平移让位 —— */
 li.todo-item.dragging {
-  z-index: 5; /* 重挂卡片层后压过页签/输入区/按钮 */
+  z-index: var(--z-drag, 5); /* 重挂卡片层后压过页签/输入区/按钮 */
   cursor: grabbing;
 }
 

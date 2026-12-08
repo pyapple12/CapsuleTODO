@@ -170,4 +170,21 @@ describe("BubblesView 捕获在飞锁（FIX017.11）", () => {
     await flushPromises();
     expect(wrapper.find(".b-text").text()).toBe("新气泡");
   });
+
+  it("清空集体退场行带 data-leaving 防御标记", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bubble_list") {
+        return { items: [{ id: 1, text: "待清空气泡", kind: "Text" }] };
+      }
+      return undefined;
+    });
+    wrapper = mount(BubblesView, { props: { maxBubbles: 5 }, attachTo: document.body });
+    await flushPromises();
+
+    const clear = wrapper.find<HTMLButtonElement>("button.clear");
+    await clear.trigger("click"); // 进入确认态
+    await clear.trigger("click"); // 执行集体退场
+
+    expect(wrapper.find(".bubble-row").attributes("data-leaving")).toBe("1");
+  });
 });

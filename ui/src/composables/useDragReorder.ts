@@ -27,11 +27,12 @@ const DRAG_EDGE_MARGIN = 12;
 /** 自动滚动全速：每帧像素数（约 600px/s） */
 const AUTO_SCROLL_SPEED = 10;
 
-/** FIX014.33：三个列表的真实离场类（`.leaving` 只用于归档删除按钮等局部元素）。
- * TransitionGroup 的 `name="todo"` 产出 `.todo-leave-active`，详情块用
- * `.note-block-leaving`；漏判会让塌缩中的行进入长按起拖。 */
-function isLeavingRow(el: Element): boolean {
-  return el.matches(".leaving, .todo-leave-active, .note-block-leaving");
+/** FIX014.33 / PATCH005：唯一离场判据 = `data-leaving="1"`（由 useListRow 的
+ * pinLeaveHeight / markLeaving 写入，取消时 clearLeaving）。不再维护
+ * `.leaving` / `.todo-leave-active` / `.note-block-leaving` 类名表；新增离场路径
+ * 必须在离场钩子里写标记。漏判会让塌缩中的行进入长按起拖。 */
+export function isLeavingRow(el: Element): boolean {
+  return el.matches('[data-leaving="1"]');
 }
 
 /** FIX015.32：详情图块可拖区域——必须命中 `.note-block-image`，且不得命中删除按钮。

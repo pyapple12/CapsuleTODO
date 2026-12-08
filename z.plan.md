@@ -7,6 +7,7 @@
 
 （从新到旧；版本号 = 提交四段式，详见 AGENTS.md 版本线）
 
+- **PATCH005 拖拽离场标记与层级令牌**（2026-12-08：`data-leaving` 统一 + `--z-drag` 令牌；前端 215 / 36 文件、三域 live 拖拽 / 删除 / 清空 / mousedown 先于离场竞态通过）→ 附录 PATCH005
 - **V0.2.6.1 中英双语与语言设置（PL029）**（2026-12-07：中英双语 + 设置板语言三态 + 首帧语言注入 + 系统语言守候 + 图片气泡预览双语；Rust 356 lib、前端 209 / 35 文件全绿；用户 live 验收通过；随 v0.2.6 发布）→ 附录 PL029
 - **V0.2.5.4 气泡与白板块模型（PL028）**（2026-12-06：统一 `blocks` 表 + 三域迁移；气泡捕获切块 / 只读详情 / 角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件绿；2026-12-07 用户 live 基本路径验收通过；随 v0.2.5 发布）→ 附录 PL028
 - **V0.2.5.3 块模型定案与文档整理**（2026-12-06，commit `2c2a954`：PL028 方案定案，AGENTS / 计划书 / 任务清单回写；无代码变更）→ 附录 PL028
@@ -64,6 +65,8 @@
 ## 二、待完成
 
 **暂缓：macOS/Linux 适配**（2026-12-06 用户定案暂时不弄；保留记录，触发时重评。玻璃材质分平台分支已有 cfg 骨架，托盘 / 热键 / 吸附的 Win32 直连模块需平台等价层）。
+
+**PL030 固定玻璃暗色外观**（2026-12-08 立项，见附录 PL030；当前不单独发版；本批修改版本线为 `0.2.7`）。
 
 近期小项：
 
@@ -154,7 +157,7 @@
 
 （P31–P40 = 原条件豁免经 2026-10-03 评估"条件不可达性高"升格永久；P40 为 A014 用户定案追加；P41–P46 为 A015 用户定案追加；P47–P48 为 A017 用户定案追加；P49–P51 为 A019 用户定案追加；P52–P61 为 A020 观察项整合追加；P62–P66 为 A021 观察项整合追加（2026-12-03）。**迁移类全部永久豁免：P42/P44/P45/P46/P47/P48；不再新增迁移代码、迁移测试或兼容分支。**）
 
-### ② 条件豁免（64 条——触发条件到达时重评）
+### ② 条件豁免（70 条——触发条件到达时重评）
 
 | #   | 观察项                                                                                               | 出处                | 触发条件与重评指引                                                                                                                                            |
 | --- | ---------------------------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -187,7 +190,7 @@
 | T27 | 归档开板重拉（FIX017.16）                                                                            | A017                | 触发重评：连续运行 >7 天且清单零变更后开归档出现超期行，或首次拉取失败后板空；当前触发窗口长但无数据变更，不做开板重拉                                        |
 | T28 | 粘贴在飞编辑/关板竞态（FIX017.18）                                                                   | A017                | 触发重评：长粘贴在飞期间编辑/关板/切源导致真实落库错误或数据损坏；冻结会破坏长粘贴体验，按用户定案接受竞态，不改代码                                          |
 | T29 | 详情标题非空保存失败回滚/提示（FIX017.19）                                                           | A017                | 触发重评：真实 `todo_rename` 失败且需要可见回滚；空标题 Enter 预防已实现，剩余失败路径不做                                                                    |
-| T30 | 设置板收起态主题开关命中（FIX017.21）                                                                | A017                | 触发重评：0.4s 退场窗口内点击原位置实际误切主题并落库；当前窗口窄，不做子元素 pointer-events 修复                                                             |
+| T30 | 设置板收起态主题开关命中（FIX017.21）                                                                | A017                | 触发重评：0.4s 退场窗口内点击原位置实际误切主题并落库；当前窗口窄，不做子元素 pointer-events 修复。**PL030 已立项：将删除主题开关，实施后 T30 失效。**        |
 | T31 | 单实例命名对象抢注（FIX017.23）                                                                      | A017                | 触发重评：出现真实启动被占名阻止、双击不唤前或双开反馈；当前需本机进程主动预建同名对象，不做 SID/随机令牌改造                                                 |
 | T32 | HTML 先解码后块数闸门（FIX017.25）                                                                   | A017                | 触发重评：超大/超多图 HTML 粘贴实测卡顿或内存峰值；当前命令在阻塞线程执行且最终仍校验拒绝，不做两阶段计划                                                     |
 | T33 | HTML >2MB 截断内嵌图导致粘贴失败（A018 P2-1/FIX018.1）                                               | A018                | 用户定案条件豁免：触发需 >2MB HTML 且截断点落入 data URL；按当前口径不修，出现真实大图复制往返失败反馈时重评                                                  |
@@ -224,7 +227,14 @@
 | T63 | 白板保存失败红字不消（内容改回已保存值仍常驻） | A021 | 触发重评：真实“保存失败后改回原值红字常驻”反馈；修复须保留 `loadFailed` 的加载错误 |
 | T64 | 清空确认按钮计数过期（确认窗内热键新增气泡，显示 N 实清 N+1） | A021 | 触发重评：真实“确认计数与实际不符”反馈；改为不带计数或确认态随列表刷新文案 |
 
-（活化条目 CSP 不在本清单——已列 FIX011.1 修复，打包回归 live 验证。T8 为 A014 用户定案追加，2026-10-22；T9–T15 为 A015 用户定案追加，2026-10-24；T16–T21 为 A016 用户定案追加，2026-10-24；T22–T32 为 A017 用户定案追加，2026-10-25；T33–T42 为 A018 用户定案追加，2026-10-25；T43–T48 为 A019 用户定案追加，2026-10-25；T49–T60 为 A020 观察项整合追加，2026-10-25；T61–T64 为 A021 观察项整合追加，2026-12-03。）
+| T65 | 跨块选区覆盖层按需挂载（性能优化，当前每文本块一层） | y.problems#14 | 2026-12-07 用户定案条件豁免：当前行为正确、长笔记未出现可感卡顿；长笔记跨块拖选出现卡顿或覆盖层数量成为真实瓶颈时重评，重启曾被 live 回退的实现 |
+| T66 | 详情 note 写路径统一串行化（S3：save / reorder / load per-todo） | y.problems#24 | 2026-12-07 用户定案条件豁免：S2 已覆盖拖拽收场，正常使用未再出现写序竞态；再次出现竞态、需要统一保存语义或改动 note 写路径时重评 |
+| T67 | 读命令 async 化 | y.problems#25 | 2026-12-07 用户定案条件豁免：当前小数据量无实测卡顿；真实数据量下读列表 / 白板 / 详情可感卡顿，或 profile 证明读命令耗时明显时重评 |
+| T68 | 图片气泡文件写入与数据库事务解耦 | y.problems#26 | 2026-12-07 用户定案条件豁免：FIX014.15 最小补偿在位；出现提交状态不确定导致的孤儿夹，或下一轮图片气泡落盘重构时重评 |
+| T69 | 拖拽机制目标差异统一模型（当前可选注入点隔离） | y.problems#20 | 2026-12-07 用户定案条件豁免：当前注入点工作正常；出现第四种拖拽目标、注入点互相打架或需要统一拖拽策略时重评 |
+| T70 | 网页 SVG 图入块（当前降级占位） | y.problems#17 | 2026-12-07 用户定案条件豁免：当前使用频率低、降级可接受；真实出现网页 SVG 粘贴需求或需要渲染/转码时重评 |
+
+（活化条目 CSP 不在本清单——已列 FIX011.1 修复，打包回归 live 验证。T8 为 A014 用户定案追加，2026-10-22；T9–T15 为 A015 用户定案追加，2026-10-24；T16–T21 为 A016 用户定案追加，2026-10-24；T22–T32 为 A017 用户定案追加，2026-10-25；T33–T42 为 A018 用户定案追加，2026-10-25；T43–T48 为 A019 用户定案追加，2026-10-25；T49–T60 为 A020 观察项整合追加，2026-10-25；T61–T64 为 A021 观察项整合追加，2026-12-03；T65–T68 为 y.problems 条件豁免追加，2026-12-07；T69–T70 为 y.problems 条件豁免追加，2026-12-07。）
 
 ## 附录 PL001：玻璃壳与最小清单闭环（2026-09-17 立项）
 
@@ -2076,3 +2086,180 @@ A015 **T9–T15/P41–P46**、A016 **T16–T21**、A017 **T22–T32/P47–P48**�
 - 测试基线真实：前端 30 文件 / 176 用例、Rust 329 lib + 4 integration 本机复跑全绿。
 - 平台纪律：纯逻辑模块不 import tauri；ACL 与前端调用匹配（`core:default` 含 `is-focused` / `listen`，`start-dragging` 单列 `main-drag`）。
 - 前端无 `any`、无 `console.log` 残留；错误统一走 `console.error` / 诊断日志。
+
+---
+
+## 附录 PATCH005：维护批——拖拽离场标记与层级令牌（2026-12-07 立项）
+
+> 来源：`y.problems.md` #27（`data-leaving` 统一）/ #19（`--z-drag` 令牌）；用户 2026-12-07 选定维护批，先写方案不开工。
+> 范围：前端拖拽离场判定与三处层级魔数；**零 Rust 改动、零业务行为变化、零用户可见变化**。
+> 不纳入：#14（已按条件豁免 T65 关闭）；#24 / #25 / #26（已按条件豁免 T66–T68 关闭）；触发条件到达时重评。
+
+### 一、设计与落点
+
+1. **`data-leaving` 单点（#27）**
+
+   目标：拖拽引擎不再维护 `.leaving` / `.todo-leave-active` / `.note-block-leaving` 类名表，改认统一属性 `data-leaving="1"`；属性随离场元素移除自然消失，TransitionGroup 改名 / 新增列表不再漏判。
+
+   - `ui/src/composables/useListRow.ts`
+     - 新增导出 `markLeaving(el: Element)`：`(el as HTMLElement).dataset.leaving = "1"`。
+     - 新增导出 `clearLeaving(el: Element)`：移除 `data-leaving`，同时清掉 `pinLeaveHeight` 钉的内联 `height` 与 `box-sizing`（取消离场时 Vue 只摘过渡类，不摘这些内联样式；不清会留下固定高/裁切）。
+     - `pinLeaveHeight(el)` 内调用 `markLeaving(el)`（TodoList / BubblesView / ArchiveOverlay 共用）。
+     - 同步更新模块头与 `pinLeaveHeight` 的 JSDoc：明确“钉高 + 写 `data-leaving`”两个副作用；`clearLeaving` 注释写明同时恢复内联 `height` / `box-sizing`。
+   - `ui/src/composables/useDragReorder.ts`
+     - `isLeavingRow` 改为 `el.matches('[data-leaving="1"]')`，并 **export** 供单测（`isNoteDragTarget` 已有同款先例）；删除类名表。
+     - 模块头 FIX014.33 注释同步：唯一判据 = `data-leaving`；起拖前 `onMouseDown` 与长按到点 `engageDrag` 两处复核语义不变；任何新增离场路径必须调用 `markLeaving`。
+     - `.leaving` 类只用于 Archive 删除按钮（不是拖拽行），当前可直接从判据移除；实现时 grep 确认无拖拽行使用。
+   - `ui/src/components/BlockEditor.vue`
+     - `.note-block` 模板增 `:data-leaving="leavingKey === block._key ? '1' : undefined"`；保留 `.note-block-leaving` 仅作 CSS 视觉类，不再作拖拽判据。
+     - `leavingKey` 在 `settle()` / 撤销取消分支已有清空，属性随响应式绑定自动移除；不新增状态。
+   - `ui/src/components/TodoList.vue` / `ui/src/components/BubblesView.vue` / `ui/src/components/ArchiveOverlay.vue`
+     - TransitionGroup 保留 `@before-leave="pinLeaveHeight"`，**三者都补** `@leave-cancelled="clearLeaving"`（Archive 虽不是拖拽目标，但共用 `pinLeaveHeight`，必须同步清理属性与内联样式）。
+     - `@after-leave` 后元素销毁，属性自然消失；不改拖拽几何 / 换位算法。
+   - `ui/src/components/BubblesView.vue::onClearClick`
+     - **清空集体退场是手工路径**：`rows.forEach` 里 `li.classList.add("todo-leave-active")` 并自钉 `height`，不经过 `@before-leave`；**必须在同一循环里调用 `markLeaving(li)`**。该 class 自带 `pointer-events:none`，清空开始后直接 mousedown 命中不到行；真实缺口是 **mousedown 先于清空开始**——此时 `onMouseDown` 已放行，250ms 后 `engageDrag` 需要靠 `data-leaving` 拦下。
+     - 注释写明“pointer-events 已挡正常命中，此处是 mousedown 早于清空时的拖拽防御标记”，避免后来人误读为唯一保护。
+   - `@leave-cancelled` 支持性：本机 Vue 3.5 运行时代码的 `TransitionPropsValidators` 已含 `onLeaveCancelled`，TransitionGroup 继承同一组 props；方案不再写“待核实”，用实际取消用例 + `vue-tsc` 锁定。
+
+   为什么：`isLeavingRow` 同时服务起拖与长按到点；类名依赖 TransitionGroup 的 `name` 与组件局部类，历史上已因漏判让塌缩行进入拖拽（FIX014.33）。属性与离场生命周期同源，新增第四种列表时只需在离场钩子调 `markLeaving`；手工退场路径（BubblesView 清空）必须显式补标记。
+
+2. **`--z-drag` 令牌（#19）**
+
+   - `ui/src/styles/glass.css` 的 `:root` 令牌表增 `--z-drag: 5;`，注释写明：拖拽行重挂 `#board` 后须高于详情板 `z-index:3` 与三角 / 浮钮 `z-index:4`。
+   - `ui/src/styles/todos.css`、`ui/src/styles/bubbles.css`、`ui/src/styles/detail.css` 三处 `.dragging` 的 `z-index: 5` 改为 `z-index: var(--z-drag, 5)`；**保留 5 作为回退值**——`glass.css` 只在主窗 App.vue 加载，`todos.css` / `bubbles.css` 也会被托盘窗加载，当前托盘无 `.dragging`，回退值防止未来共享样式在未定义令牌的窗口里失效。
+   - 同步更新 `detail.css` 中“值取 5 = todos.css:149 / bubbles.css:208”的注释：改为引用 `--z-drag`，不再写具体行号 / 硬编码值。
+   - 只做值替换，不碰 `useDragReorder` 的重挂 / 几何 / 换位；不新增第四档层级。
+
+### 二、范围与排除
+
+- 覆盖：清单 / 气泡 / 详情块 / 白板块（`BlockEditor` 共用）离场标记；清单 / 气泡 / 详情三处拖拽浮起层级；**BubblesView 清空手工退场路径**。
+- 不覆盖：拖拽几何与换位算法、Rust、数据库、i18n、视觉动效数值；#14 / #24 / #25 / #26 / #20 / #17 已关闭或条件豁免，不纳入本批。
+- 验收判据：行为与改前逐项一致；**mousedown 先于离场/清空开始 → 250ms 后 engage 复核 → 不起拖**；正常行三域可拖；取消离场后行恢复自然高度且可拖；拖拽浮起层级观感不变。
+
+### 三、风险
+
+- **BubblesView 清空手工路径**：`onClearClick` 的集体退场手工加 `todo-leave-active`，不经过 `before-leave`；**真实竞态是“mousedown 先于清空开始”，250ms 后 `engageDrag` 再复核**。该 class 自带 `pointer-events:none`，清空开始后再 mousedown 根本命中不到行；因此 `data-leaving` 是拖拽引擎的防御层，不是用户可见动作的唯一保护。测试顺序必须是“mousedown 正常行 → 触发清空 → advance 到长按到点 → 断言未起拖”，不要写成“离场动画中长按”。
+- **BlockEditor 例外**：`.note-block-leaving` 没有 `pointer-events:none`，删除动效期间可以直接 mousedown；这里是 `data-leaving` 实际可触发的路径，单独写直接 mousedown + `Ctrl+Z` 取消用例。
+- **测试保真度**：jsdom 不执行真实 CSS transition，`@leave-cancelled` 的组件用例容易因 `transitionend` 时序 / fake timers 变 flaky。`clearLeaving` 的样式恢复用纯函数单测锁定；列表取消用直接调用 hook 的测试或 live 验证，不把“jsdom 重加 item”作为唯一证据。
+- **离场时序**：`before-leave` 在离场首帧触发；长按 250ms、离场 320ms，起拖可能在离场早期命中。`onMouseDown` 与 `engageDrag` 两处仍保留复核，属性比类名更早稳定。
+- **`:css="false"` 拖拽重挂**：该路径不触发 before-leave，行立即移除，不进入拖拽；实现时确认。
+- **leave-cancelled**：取消离场会保留元素；必须清 `data-leaving`，并清 `pinLeaveHeight` 钉的 `height` / `box-sizing`，否则该行永久不可拖或保持裁切高度。Vue 3.5 源码已确认 `onLeaveCancelled`，仍需真实取消用例。
+- **ArchiveOverlay**：共用 `pinLeaveHeight` 但不是拖拽目标；仍要补 `@leave-cancelled="clearLeaving"`，避免属性/内联样式残留，保持三列表一致。
+- **样式回归**：三域 `.dragging` 只改值，但清单 / 气泡样式属「零行为变化」红线，必须重跑三域拖拽 live。
+- **令牌作用域**：`--z-drag` 落 `glass.css`（主窗加载）；`todos.css` / `bubbles.css` 也进托盘窗，故用 `var(--z-drag, 5)` 回退，当前托盘无 `.dragging` 不受影响。
+- **clearLeaving 副作用边界**：只恢复 `pinLeaveHeight` 造成的 `height` / `box-sizing`，不做通用的内联样式清空；实现时在 JSDoc 写死该边界，防止未来行内自定义高度被误清。
+
+### 四、验收
+
+- 单测（`ui/tests/drag-leaving.spec.ts`）：`markLeaving` / `clearLeaving` 属性与内联样式真值——`data-leaving` 存在 / 移除、`style.height` / `style.boxSizing` 清空；`isLeavingRow` 属性命中 / 旧类不再命中；`isLeavingRow` 导出可被测试直接调用。
+- 取消路径用例：
+  - `clearLeaving` 用纯函数单测锁定样式恢复；列表的 `@leave-cancelled` 用直接调用 hook 的测试或 live 验证，不把“jsdom 里 320ms 内重加 item”作为唯一证据（jsdom 不执行真实 CSS transition，容易 flaky）。
+  - 若保留组件级取消用例，需显式使用 fake transition / 直接触发 hook；BlockEditor 可用 180ms 内 `Ctrl+Z` / `undoSeq` 变化验证属性移除。
+- 清空/离场竞态用例（按真实顺序，不要写“离场后长按”）：
+  - 组件级：`BubblesView` 确认清空后，集体退场期间 `li` 带 `data-leaving="1"`；该 class 自带 `pointer-events:none`，不要在 jsdom 用直接 dispatch 冒充指针命中。
+  - 拖拽级：先对正常行 mousedown，再在 250ms 内触发删除 / 清空，advance 到长按到点，断言没有 `.drag-live` / 未进入拖拽；Host 挂 `App` 或显式 `useDragReorder()`。这才是 `onMouseDown → engageDrag` 复核的真实路径。
+  - BlockEditor 例外：`.note-block-leaving` 无 `pointer-events:none`，可直接在 180ms 删除动效内 mousedown，再 `Ctrl+Z` 取消；测试在触发删除后先 `await nextTick()` 再读 `data-leaving` / mousedown（属性是 Vue 绑定，写入晚一拍），最后断言属性移除且未起拖。
+- CSS 静态用例（建议并入 `note-drag-guard.spec.ts`，它已读 CSS 原文）：读取 `glass.css` 用正则断言 `--z-drag:\s*5`；读取 `todos.css` / `bubbles.css` / `detail.css` 断言 `z-index:\s*var\(--z-drag,\s*5\)`，并断言无裸 `z-index:\s*5` 声明（容忍空格/格式化）。
+- 回归：`npm test`、`vue-tsc`、`npm run build`、`npm run build:diag`、prettier；清单 / 气泡 / 详情三域 live 拖拽（按“mousedown 先于离场/清空 → advance 250ms → 不起拖”验证，正常行可拖、取消后恢复、浮起 z 序正确）；Rust 无改动，按门禁实际执行记录。
+- 观察项（非本批修复）：`BubblesView` 清空成功但随后 `bubble_list` 刷新失败时，行可能保留塌缩高度与 `data-leaving`（`refresh()` 内部吞错，属既有异常态）；本批只保证该状态下不可拖，不扩展清空重试逻辑。
+- 收口：z.plan 本附录状态 ✅、x.progress PATCH005 组勾选、y.problems #27 / #19 回改闭环；版本推进与发版按用户节奏另定。
+
+> 状态：✅ **已完成（2026-12-08）**——前端 215 / 36 文件、三域 live 拖拽 / 删除 / 清空 / mousedown 先于离场竞态通过；PATCH005.4 已勾选，y.problems #19 / #27 闭环。
+
+---
+
+## 附录 PL030：固定玻璃暗色外观，移除主题设置与主题判断（2026-12-08 立项）
+
+> 背景：用户 2026-12-08 定案：**不要浅色、不要主题**；设置板删除「跟随系统」与「日夜切换」，全应用固定当前玻璃暗色外观。
+> 范围：`ui/` 主题 UI / 状态 / CSS + `core/` settings / commands / DWM；**零数据库 schema、零玻璃配方结构改动（只固定现有暗色令牌值）**。
+> 发版：**当前不单独发版、不打 tag、不建 Release**；本批修改版本线为 `0.2.7`（不是 `0.2.6`）。
+> `design/` 实验场：保留主题三态作历史对照；`glass.css` 单一来源声明与 `design/README` 落地规则同步改写，不迁主题控件。
+
+### 一、设计与落点
+
+1. **固定暗色令牌（`ui/src/styles/glass.css`）**
+
+   把当前 `:root[data-theme="dark"]` 的值直接放进唯一 `:root`，删除 `@media (prefers-color-scheme: dark)` 与 `:root[data-theme="dark"]` 两块。固定值：
+
+   - `--accent: #c0b0fd`
+   - `--ink: #f5f5f7`；`--ink-2: color-mix(in srgb, #f5f5f7 55%, transparent)`
+   - `--glass-bg: rgba(0, 0, 0, 0.3)`
+   - `--glass-bg-strong: rgba(0, 0, 0, 0.25)`
+   - `--glass-focus-bg: var(--glass-bg)`
+   - `--panel-veil: rgba(0, 0, 0, 0.12)`
+   - `--glass-stroke: inset 0 0 0 1.5px rgba(255, 255, 255, 0.28)`
+   - `--panel-bg: rgba(255, 255, 255, 0.14)`
+   - `--panel-stroke: inset 0 0 0 1px rgba(255, 255, 255, 0.14)`
+   - `--panel-shadow: rgba(0, 0, 0, 0.566) 1.7px 1.7px 4px`
+   - `--text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4)`
+   - `--glass-highlight: inset 0 1px rgba(255,255,255,0.12), inset 0 0 0 0.5px rgba(255,255,255,0.1)`
+   - `--rim-light: inset 0 1.5px 0 rgba(255, 255, 255, 0.32)`
+   - `--shadow-candy: 0 16px 40px rgba(0, 0, 0, 0.5)`
+   - `--glider-bg: rgba(192, 176, 253, 0.3)`
+   - `--rec-frame: var(--panel-bg)`
+   - 其余共用令牌（danger / check-* / 半径 / `--z-drag` 等）保持不动。
+
+   **头部「单一来源 = design/glass.css」声明同步改写**：APP 固定暗色分支；`design/` 实验场保留三态作历史对照，不再 1:1 同步主题；玻璃几何/配方仍以 `design/` 为参考。同步改第 6 行「相对实验场的差异（仅三处）」为「主题分叉 + 三处运行环境差异」，第 9–10 行头部③「深浅主题同值」与第 54–55 行「与 design glass.css 同构」改固定暗色口径。
+
+   **令牌注释清理**（全部改为固定暗色口径）：`--glass-bg-strong`「深浅主题同值」、头部③「深浅主题同值」、PATCH002.67「只暗色生效，浅色保持原样」、`--input-focus-ring`「随主题 accent」、`--check-*`「不随主题换色」、暗色块「跟随系统 + 手动暗色双块」与「与 design glass.css 同构」、`:root[data-theme="dark"]`「设置板日夜开关落位」。
+
+   `App.vue` scoped 玻璃注释同步改：第 658–659 行「浅白/暗黑双主题」「聚焦态纱退 0%」改为「固定暗色 30% 黑纱（聚焦/失焦同值）」；第 690–691 行 PATCH002.67 注释同步。
+
+2. **设置板删两行（`SettingsOverlay.vue` / `settings.css` / `i18n.ts`）**
+
+   - 删除顶部「跟随系统」行与「日夜切换」行（含整段 `theme-switch` 结构及 `.theme-switch*` CSS、reduced-motion 里的 theme-switch 选择器，**保留 `.switch` 与 reduced-motion 的 `.switch .slider` 两条**）。
+   - 删除 `theme` prop、`themeChanged` / `update:theme` emit、`systemDark` / `systemTick` / `themeIdx` / `followChecked` / `daynightDisabled` / `daynightChecked` / `daynightDesc`、`applyTheme` / `saveTheme` / `onFollowChange` / `onDaynightChange` / `onSystemChange` 及 systemDark 的 mounted/unmounted 监听。
+   - 保留 5 行：窗口置顶 / 贴边吸附 / 气泡提醒数量 / 气泡捕获热键 / 语言。先保留 PATCH005 的 `flex:1 + 5px padding + 无横线 + 板底 5px`，让 5 行均分板高；live 若过散，再降为固定行高 / 居中分布，**不新增 overflow 裁切**。
+   - **注释同步**：`SettingsOverlay.vue` 顶部「主题双开关」改「设置行」，第 31–32 行 theme prop 注释、第 126–130 行状态段注释、第 153–154 行 watch 注释、第 177–179 行 `saveTheme` 注释、第 202–203 行 `onSystemChange` 注释随代码块一并删/改；`settings.css` 头部「共七行」、第 6–7 行「大控件（日夜开关）」「小控件行（跟随系统/步进）」、第 32–33 行「跟随系统（inline-block）与日夜（inline 包块）」、`.setting-row`「设置板七行」、PL029「七行整定」、`.theme-switch` 段注释、`.switch`「跟随系统开关」改「通用开关（置顶/吸附）」、reduced-motion「双开关动效全关（日夜云星月亮/跟随系统滑块）」、`.lang-seg`「7 行内不撑高」统一改五行 / 通用开关口径。
+   - `i18n.ts` 删除 5 个 key：`settings.followSystem` / `followDesc` / `daynight` / `daynightFollow` / `daynightManual`；中英字典与 `i18n.spec` 预算同步（预算表只删 `settings.followSystem` / `followDesc` 两项，`daynight*` 不在预算表）；**预算测试 `(en[key] ?? "").length` 对缺 key 空值通过，key 不存在必须靠 `i18n.spec` 的 `Object.keys` 断言**。
+
+3. **前端主题状态链（`App.vue` / `types.ts` / mock / tests）**
+
+   - `App.vue`：删 `theme` ref（含第 275 行「主题三态」注释）、`settings_get_theme` 拉取、`prefs-changed` 的 theme 赋值、`v-model:theme`、`@theme-changed`；`refreshWindowPrefs` 注释同步；模板「设置板（PL014 前置）：齿轮开合 + 主题双开关 + 气泡提醒步进」删「主题双开关」。
+   - `SettingsOverlay` 不再接收 theme prop；`PrefsView.theme` 从 `ui/types.ts` 删除。
+   - `mock-invoke.ts` 删除 `MOCK_THEME` / `settings_get_theme` / `settings_set_theme`；`mock-command-parity` 删两条命令；`app-focus.spec` / `app-language.spec` / `settings-overlay.spec` 的 theme mock/prop 清理。
+   - **`titleFX.refresh` 明确删除**（不再保留死 API）：`initTitleParticles` 返回 `{ destroy }`，App 的 `titleFX` 类型去掉 `refresh`；`titleParticles.ts` 删除 `refresh` 实现，并改三处注释：第 19 行函数文档「返回 refresh（主题换色重读参数…）与 destroy」改为只返回 destroy；第 68 行 `readThemeParams` 注释「主题参数重读」改「读取玻璃令牌」；第 101 行 `build()` 内「随主题换色自动跟随」改「随玻璃令牌自动跟随」；`readThemeParams` 保留（`build()` 仍调用），命名保留、不建议为改名扩大 diff。
+
+4. **Rust 设置与 DWM（`core/src/settings.rs` / `commands/settings.rs` / `commands/window.rs` / `glass_backdrop.rs` / `lib.rs`）**
+
+   - `settings.rs`：删 `WindowSettings.theme`、`default_theme`、`clamp_theme`、load 中的主题钳制；所有 `WindowSettings { … }` 字面量删 `theme`；删主题测试；**模块头「FIX013.2 主题三态 theme」、struct doc「+ 主题三态」、load 注释「主题三态钳制」同步删**。
+   - **旧 config 兼容**：`theme` 由 serde 未知字段忽略，无需迁移；补用例覆盖 `theme: 2` 正常加载、`theme: 9` 忽略、`theme: "dark"` 忽略、保存后 JSON 无 `theme`。原 `theme_overflow_u8_is_strict_error` 删除——越界 theme 不再报错属预期行为。
+   - `commands/settings.rs`：删 `settings_get_theme` / `settings_set_theme` / `settings_set_theme_core`；`PrefsSnapshot` 删 `theme`；契约测试改两字段并断言 JSON 不含 `"theme"`；删 theme 测试与 `clamp_theme` import；**保留 `Manager` / `Emitter` / `State`——`Manager` 仍被 `settings_set_always_on_top` 的 `get_webview_window` 使用**。
+   - `commands/window.rs`：`set_board_backdrop` 删设置锁 / `system_dark` / `is_dark`，**删 `use super::AppContext;`，保留 `Manager`（仍用 `get_webview_window`）**；开板时直接 `apply_frame_style(&window)` 再挂背板；FIX014.24 注释改固定暗色重声明。
+   - `glass_backdrop.rs`：删 `is_dark` 与整个 `#[cfg(test)] mod tests`（仅该测试）；`apply_frame_style_raw` **去掉 `dark` 参数**，固定 `let dark_flag: u32 = 1;`；公开 `apply_frame_style(window)` 去掉 `dark` 参数，非 Windows 空桩同步；**模块头「观感由系统按主题定」、raw 注释「按窗口主题声明深色模式」、公开 `apply_frame_style` 注释「深色模式声明 + 边框隐藏」改固定深色口径**；第 73 行 `DWMWCP_ROUND` 注释「半径随系统主题」**必改**「系统标准圆角」（清零层要求 `core/src/` 无「主题」）。
+   - `lib.rs`：`save_window_position` 的 `WindowSettings` 字面量删 `theme`；`generate_handler!` 删两条主题命令；setup 删 `system_dark` / `saved.theme` / `is_dark`，直接 `apply_frame_style(&window)`；**保留 `WindowEvent::ThemeChanged(_)`**（`theme` 参数不再使用，改 `_` 防 `-D warnings`），不再读设置，主窗收到系统主题变化时始终重新 `apply_frame_style(&window)`，保证系统切浅色后 DWM 仍固定暗色；setup FIX014.43 与 ThemeChanged FIX014.24 注释同步改写为「系统外观变化」口径（事件名 `ThemeChanged` 保留）。
+
+5. **文档与豁免**
+
+   - `AGENTS.md`：技术栈「玻璃效果」——「窗口一次性整定深色模式声明」改「窗口创建时固定深色声明，系统外观变化时重声明」，「背板基调对齐主题」改固定深色声明，「前端 30% 分态纱保留（聚焦纱退 0%）」改「固定 30% 黑纱（聚焦/失焦同值）」；`settings.rs` 目录树删「主题三态 theme」与「上限/主题越界钳制」中的主题；容错白名单**保留 max_bubbles 条目，仅删 FIX013.2 theme 扩围句与 `clamp_theme` 引用**，「主题/DWM 读取设置锁失败回跟随系统」整条删；环境陷阱「深浅色主题跟随」改固定暗色。
+   - `README.md`：当前功能描述**改写**为固定暗色（中英第 22/26/162/166 行）——中文改「固定暗色玻璃」、英文改「a fixed dark glass look」并融入整段句子（不能只替换短语），删除「跟随系统 / 手动指定」；目录树 `settings.rs` 删「主题 / theme」（第 88/228 行）；**徽章/下载链接不动（未发版，0.2.7 发版时再按版本双轨更新）**。
+   - `release/README.md`：**PL030.5 不改**；当前设置表、版本脚注（第 201/403 行 `V0.2.6`）、`### v0.2.7` 更新日志与 `release/notes/v0.2.7.*` 一并推迟到 0.2.7 发版准备，避免「V0.2.6 脚注 + 0.2.7 行为」矛盾；历史更新日志不重写。
+   - `CapsuleTODO_plan.md`：第 12 行「深浅色自适应」、第 86 行「深色/浅色跟随系统（prefers-color-scheme）；可手动指定或跟随系统」改固定暗色。
+   - `y.problems`：第 257 行**保留原句**「沿 theme 三态先例 FIX013.2」并加注「theme 三态已由 PL030 移除，后续沿设置持久化六点先例（位置/上限/热键/置顶/吸附/语言）」；`z.plan` §四 T30 实施后标「已失效（PL030 删除主题开关）」。
+   - `design/README.md`：第 3 行「基准 = 现行 APP（V0.1.1.1）观感 1:1 复刻」加注「主题三态为实验场历史对照，APP 已固定暗色」；第 9–11 行基准配方读数补注「浅色读数仅实验场历史对照，APP 已固定暗色」；第 24 行保留实验场三态；第 49 行落地规则改「落回 `ui/` 只取暗色；实验场保留三态作历史对照」。
+   - **残留扫描（分三层）**：**文件级清单优先，grep 仅作兜底**；grep 默认**大小写敏感**。① **源码清零**——`ui/src/`、`core/src/` 生产代码（`#[cfg(test)]` 与 `ui/tests/` 除外）扫三组：设置命令/字段 `settings_get_theme|settings_set_theme|clamp_theme|is_dark|system_dark|apply_frame_style.*dark|MOCK_THEME|data-theme|theme-switch`（`apply_frame_style.*dark` 为行式匹配，多行调用以 `is_dark`/`system_dark` 为准）；中文文案 `跟随系统|日夜|深浅|浅色|主题双开关|主题持久化|主题切档|主题换色|主题参数|对齐主题|双主题`；英文文案 `Follow system|Theme follows|The theme can|Light / dark|Following system|Manual light or dark`；兜底中文「主题」与小写 `theme`（不命中大写 `ThemeChanged`/`readThemeParams`，`PrefsView` 跨行字段由小写 `theme` 兜底）。**允许保留** `ThemeChanged`、`readThemeParams`、「系统外观变化」；测试文件中的 `theme` 反证字符串（契约断言、旧 config 用例、`theme-fixed.spec.ts`）属预期。② **当前行为描述清零**——`AGENTS.md` 当前行为段（33/61/351/366/373）、`README.md` 当前功能段（22/26/88/162/166/228）、`CapsuleTODO_plan.md`（12/86）用同一清单 + 兜底词扫描零残留。③ **刻意说明/历史排除**——`z.plan`/`x.progress` 的 PL030 方案正文与历史条目、`CapsuleTODO_plan.md` 第 149–151 行 PL030 规划段、`release/README.md` 历史更新日志（161/196/363/398）与当前设置段（54/256）/版本脚注（201/403）待 0.2.7 发版准备（PL030.5 不改）、`release/notes/` 全部历史发布说明、`design/README.md`（3/9–11/24/49 的主题三态说明）、`y.problems`（222/235/257 的历史备注）、`AGENTS.md` 第 384 行（验证纪律）允许保留。已核对 `core/tauri.conf.json`、`core/tauri.dev.conf.json`、`core/tests`、`ui/index.html`、`ui/src/main.ts` 无主题残留，无需新增落点。
+
+### 二、范围与排除
+
+- 覆盖：主题设置 UI、前端主题状态、CSS 双主题令牌、Rust 主题字段/命令/DWM 主题判断、mock/测试/文档/注释。
+- 不覆盖：新增玻璃配方（只固定现有暗色令牌值）、DWM 背板模糊参数、整体布局结构（设置板 7→5 行除外）、数据库 schema、历史审计/发布日志。
+- 验收判据：全应用固定暗色；设置板 5 行无主题项且 300×400 内不溢出；旧 config 带 `theme`（含 `theme: 9` / `theme: "dark"`）可启动且保存后无 theme；系统切浅色后 DWM 仍暗；无 `settings_get_theme` / `settings_set_theme` / `is_dark` / `clamp_theme` / `system_dark` / `apply_frame_style.*dark` 残留；i18n 中英 5 个主题 key 全删；release/README 当前设置表与版本脚注推迟到 0.2.7 发版准备（PL030.5 不改）；源码与当前行为描述无「跟随系统 / 日夜切换 / 深浅主题」注释残留（历史/design 说明除外）。
+
+### 三、风险
+
+- **旧配置兼容**：删字段依赖 serde 忽略未知字段；必须用带 `theme` 的旧 JSON 测试加载 + 保存后无 `theme`，并覆盖越界/非法类型；不得引入迁移/备份。
+- **DWM 系统主题回弹**：删除主题判断后仍保留 `ThemeChanged` 重声明固定暗色，否则系统切浅色可能把背板带回浅色。
+- **设置板 5 行排版**：先保留 flex 均分；live 检查是否过散/溢出，若需调整只改行高/间距，不加 overflow。
+- **设计原型分叉**：`design/` 保留三态控件，不改代码；`glass.css` 头部「单一来源」声明与 `design/README` 落地规则必须同步改写，避免后续误同步回双主题。
+- **文档/注释残留**：主题三态横跨 CSS/Rust/文档/测试，删代码后必须按文件级清单清注释并按第 5 条三层扫描（**文件级清单优先，grep 兜底**）；只删主逻辑会留下「随主题」「七行」一类漂移。
+- **代码行号漂移**：方案中代码行号仅作定位锚点；删除主题块后行号会前移，实际按文本/唯一片段搜索，改完重核行号（文档行号稳定）。
+- **测试/命令清理**：theme 命令、mock、parity、i18n key、组件 props 要同步删，避免 mock/真机注册面漂移。
+
+### 四、验收
+
+- Rust：旧 config 带 `theme`（`2` / `9` / `"dark"`）正常加载且保存后无 `theme`；`PrefsSnapshot` 无 theme 且契约断言 JSON 不含 `"theme"`；`ThemeChanged` 使用 `_` 且始终重声明暗色；`apply_frame_style` 无 `dark` 参数；无 `system_dark` / `apply_frame_style.*dark` 残留；删 theme/is_dark 旧测试；`cargo fmt` / clippy（默认 + dev-diag）/ test（默认 + dev-diag）/ doc / release check。
+- 前端：设置板 5 行、无 `.theme-switch`、无「跟随系统 / 日夜切换」；无 theme 命令/mock/prop；i18n 中英 5 个主题 key 无残留（`i18n.spec` 断言两字典 `Object.keys` 均不含这 5 个 key；预算测试 `?? ""` 不能作为 key 已删证据）；**新增 `ui/tests/theme-fixed.spec.ts`（或等价静态用例）**：用 `import.meta.glob("../src/styles/glass.css", { query: "?raw", import: "default", eager: true })` 读取，断言 `:root` 含 `--glass-bg: rgba(0, 0, 0, 0.3)` 等固定值，全文无 `prefers-color-scheme` / `data-theme`；`npm test` / `vue-tsc` / `build` / `build:diag` / prettier。
+- 文档：`AGENTS.md` / `README.md` / `release/README.md` / `CapsuleTODO_plan.md` / `design/README.md` / `y.problems` / `z.plan` §四全部按第 5 条同步；**按第 5 条三层扫描**：源码生产代码与当前行为描述按具体设置语义清单 + 中文「主题」/小写 `theme` + 英文文案组（`Follow system` / `Theme follows` / `The theme can` / `Light / dark` / `Following system` / `Manual light or dark`）兜底清零（`ThemeChanged` / `readThemeParams` / 「系统外观变化」例外；**大小写敏感**；测试反证字符串除外），刻意说明/历史排除层允许保留。
+- live：若 live 时系统为浅色，验证应用固定暗色玻璃、无浅色闪变；若系统为深色，**不切系统设置**，改以 `ThemeChanged` 代码走查 + 用户日常复核覆盖「系统切浅色仍暗」；开板 DWM 暗色基调；设置板 5 行完整且在 300×400 内不溢出；旧 config 可启动。
+
+> 状态：📋 **已立项（2026-12-08）**，未开工；任务清单见 `x.progress.md` 的 PL030 组。**当前不随本 PL 单独发版**；本批修改版本线为 `0.2.7`。

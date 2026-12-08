@@ -7,7 +7,7 @@ import NeonCheckbox from "./NeonCheckbox.vue";
 import { t } from "../i18n";
 import { useBoardRead } from "../composables/useBoardRead";
 import { useGlassBar } from "../composables/useGlassBar";
-import { rowElById, pinLeaveHeight } from "../composables/useListRow";
+import { rowElById, clearLeaving, pinLeaveHeight } from "../composables/useListRow";
 import { rowMaskDead } from "../composables/useMaskDead";
 import { useEmptyState } from "../composables/useEmptyState";
 import { useDelConfirmGroup } from "../composables/useDelConfirmGroup";
@@ -324,6 +324,7 @@ watch(
           :key="listKey"
           :duration="320"
           @before-leave="pinLeaveHeight"
+          @leave-cancelled="clearLeaving"
           @after-leave="onAfterLeave"
         >
           <li v-for="item in items" :key="item.id" class="todo-item">

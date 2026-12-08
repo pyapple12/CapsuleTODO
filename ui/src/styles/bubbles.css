@@ -205,7 +205,7 @@
    宽度按实测 border-box 钉定，行自带 12px 内距在 content-box 下会被撑宽 24px */
 li.bubble-row.dragging {
   box-sizing: border-box;
-  z-index: 5; /* 重挂卡片层后压过页签/输入区/按钮 */
+  z-index: var(--z-drag, 5); /* 重挂卡片层后压过页签/输入区/按钮 */
   cursor: grabbing;
   box-shadow:
     var(--panel-stroke),

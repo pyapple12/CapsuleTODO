@@ -6,7 +6,7 @@ import type { BubbleCaptureOutcome, BubbleItem, BubbleSnapshot } from "../../typ
 import DelButton from "./DelButton.vue";
 import { t } from "../i18n";
 import { rowMaskDead } from "../composables/useMaskDead";
-import { rowElById, pinLeaveHeight } from "../composables/useListRow";
+import { rowElById, clearLeaving, markLeaving, pinLeaveHeight } from "../composables/useListRow";
 import { syncVeils } from "../composables/useVeils";
 import { useEmptyState } from "../composables/useEmptyState";
 import { useDelConfirmGroup } from "../composables/useDelConfirmGroup";
@@ -312,6 +312,8 @@ async function onClearClick(): Promise<void> {
     rows.forEach((li) => {
       li.style.boxSizing = "border-box";
       li.style.height = `${li.offsetHeight}px`;
+      // pointer-events:none 挡正常命中；标记是 mousedown 早于清空开始时的拖拽防御
+      markLeaving(li);
       li.classList.add("todo-leave-active"); // 复用清单塌缩三通道（height/transform/opacity）
       void li.offsetHeight; // 强制回流：锁定起步高度
       li.style.height = "0";
@@ -543,6 +545,7 @@ onUnmounted(() => {
       :css="!dragRemounting"
       :duration="320"
       @before-leave="pinLeaveHeight"
+      @leave-cancelled="clearLeaving"
       @after-leave="onAfterLeave"
     >
       <!-- board-read/glass-scroll 写进静态 class（FIX 目验③）：has-warning 动态切换

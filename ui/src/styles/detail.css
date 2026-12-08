@@ -505,10 +505,10 @@
 
 /* 被拖块浮起（PATCH002.48）：机制把被拖行重挂到 `#board`（useDragReorder:329）→ 此时它是
    `.detail-overlay`（z-index 3）的**兄弟**，无本规则就画在详情板玻璃之下（放大被压暗/被板缘裁）。
-   值取 5 = 清单 / 气泡同族配方值（todos.css:149 / bubbles.css:208），须 > 详情板 3 与
-   三角 / 浮钮的 4。**选择器不写 `li.`**：详情块容器是 `div.note-block`（`li` 只被机制用于 ghost） */
+   值取共享令牌 --z-drag（清单 / 气泡同族），须 > 详情板 3 与三角 / 浮钮的 4。
+   **选择器不写 `li.`**：详情块容器是 `div.note-block`（`li` 只被机制用于 ghost） */
 .note-block.dragging {
-  z-index: 5;
+  z-index: var(--z-drag, 5);
   cursor: grabbing;
 }
 

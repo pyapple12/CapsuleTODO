@@ -35,6 +35,8 @@
   --focus-blur: 14px; /* 聚焦磨砂近似（真窗口 = DWM Acrylic，本令牌 APP 侧仅 detail 揭示等 CSS 近似处引用） */
   --radius-board: 8px;
   --radius-panel: 10px;
+  /* 拖拽行重挂 #board 后的浮起层级：须高于详情板 z3 与三角/浮钮 z4 */
+  --z-drag: 5;
   --danger: #e5484d;
   --glider-bg: rgba(124, 58, 237, 0.21); /* 页签滑块（accent 淡染，深度 +50%） */
   --glider-glow: color-mix(in srgb, var(--accent) 35%, transparent); /* 滑块同色辉光 */

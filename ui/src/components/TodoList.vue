@@ -7,7 +7,7 @@ import DelButton from "./DelButton.vue";
 import NeonCheckbox from "./NeonCheckbox.vue";
 import { t } from "../i18n";
 import { rowMaskDead, syncMaskDead } from "../composables/useMaskDead";
-import { rowElById, pinLeaveHeight } from "../composables/useListRow";
+import { rowElById, clearLeaving, pinLeaveHeight } from "../composables/useListRow";
 import { useEmptyState } from "../composables/useEmptyState";
 import { useDelConfirmGroup } from "../composables/useDelConfirmGroup";
 import { useScrollKit } from "../composables/useScrollKit";
@@ -531,6 +531,7 @@ onUnmounted(() => {
       :css="!dragRemounting"
       :duration="320"
       @before-leave="pinLeaveHeight"
+      @leave-cancelled="clearLeaving"
       @after-leave="onAfterLeave"
     >
       <li v-for="item in active" :key="`${rowEpoch}-${item.id}`" class="todo-item">
