@@ -1456,7 +1456,7 @@ async function normalizeAndFlush(todoId?: number, list?: LocalBlock[]): Promise<
 /** 隐藏镜像元素（与文本块逐项同款样式；测光标视觉行） */
 let caretMirror: HTMLDivElement | null = null;
 
-/** 取/建镜像（惰性；样式每次同步——主题/字号可变） */
+/** 取/建镜像（惰性；样式每次同步——令牌/字号可变） */
 function mirrorFor(el: HTMLTextAreaElement): HTMLDivElement {
   if (!caretMirror) {
     caretMirror = document.createElement("div");

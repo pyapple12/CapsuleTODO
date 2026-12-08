@@ -238,7 +238,6 @@ fn save_window_position(window: &tauri::Window, runtime: &settings::WindowSettin
                     bubble_hotkey: runtime.bubble_hotkey.clone(),
                     always_on_top: runtime.always_on_top,
                     snap_to_edge: runtime.snap_to_edge,
-                    theme: runtime.theme,
                     language: runtime.language.clone(),
                 },
             ) {
@@ -338,8 +337,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::settings::settings_set_always_on_top,
             commands::settings::settings_get_snap_to_edge,
             commands::settings::settings_set_snap_to_edge,
-            commands::settings::settings_get_theme,
-            commands::settings::settings_set_theme,
             commands::tray_preview::tray_preview_resize,
             commands::tray_menu::tray_menu_resize,
             commands::tray_menu::tray_menu_action,
@@ -388,19 +385,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window.set_position(position)?;
             // 置顶开关（PL017.1）：conf 静态 true 仅初值，按 config.json 校正生效
             window.set_always_on_top(saved.always_on_top)?;
-            // 窗口框架整定（SYSTEMBACKDROP 实验）：深色模式声明（背板基调对齐主题）
+            // 窗口框架整定（SYSTEMBACKDROP 实验）：固定深色声明（背板固定暗色基调）
             // + 激活边框隐藏（Win11 活动描边显形修复）。PL026：调用点零 cfg——
             // 平台分叉收在 glass_backdrop（非 Windows 空桩）
-            // FIX014.43：冷启动同样按持久化的应用主题解析；只看系统主题会让
-            // “手动暗色 + 系统浅色”先写浅色 DWM 档，直到开板/切主题才校正。
-            let system_dark = window
-                .theme()
-                .map(|t| t == tauri::Theme::Dark)
-                .unwrap_or(true);
-            glass_backdrop::apply_frame_style(
-                &window,
-                glass_backdrop::is_dark(saved.theme, system_dark),
-            );
+            glass_backdrop::apply_frame_style(&window);
             // 系统圆角（与两个托盘窗同款调用）：DWM 切掉卡片 CSS 圆角外的
             // 窗口直角区。主窗关 DWM 投影（shadow:false）后失去隐式圆角，
             // 须显式补上，否则两个上角露出窗口方角
@@ -774,29 +762,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 }
             }
-            if let WindowEvent::ThemeChanged(theme) = event {
-                // FIX014.24：跟随系统（theme=0）时系统主题变化也重声明 DWM 深色档；
-                // 手动浅/暗档由设置命令负责，这里只在跟随态响应系统事件。
+            if let WindowEvent::ThemeChanged(_) = event {
+                // 固定暗色：系统外观发生变化时始终重声明 DWM 深色档，
+                // 保证系统切浅色后背板仍为暗色基调。
                 if window.label() == "main" {
-                    let app_theme = match window
-                        .app_handle()
-                        .state::<AppContext>()
-                        .lock_settings()
-                    {
-                        Ok(settings) => settings.theme,
-                        Err(err) => {
-                            crate::diag::warn_diag(&format!(
-                                "系统主题变化读取设置锁失败（回跟随系统）：{err:?}"
-                            ));
-                            0
-                        }
-                    };
-                    if app_theme == 0 {
-                        glass_backdrop::apply_frame_style(
-                            window,
-                            glass_backdrop::is_dark(0, *theme == tauri::Theme::Dark),
-                        );
-                    }
+                    glass_backdrop::apply_frame_style(window);
                 }
             }
             if let WindowEvent::Focused(focused) = event {

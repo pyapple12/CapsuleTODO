@@ -41,7 +41,8 @@
 
 - **拖动位置**：按住顶部标题栏拖；
 - **双击标题**：缩回托盘（彻底退出见下）；
-- **贴边吸附 / 窗口置顶**：默认关闭，可在设置或托盘菜单开启。
+- **贴边吸附 / 窗口置顶**：默认关闭，可在设置或托盘菜单开启；
+- **浮板失焦自动收**：设置 / 归档 / 详情 / 气泡全文打开后，窗口失焦满 15 秒自动收起；15 秒内切回或手动收板不会误收。
 
 ### 托盘图标
 
@@ -49,12 +50,15 @@
 
 ## 设置
 
-| 设置项       | 说明                                                                                          |
-| ------------ | --------------------------------------------------------------------------------------------- |
-| 跟随系统     | 开 = 主题随 Windows 深浅色自动切换（默认开）；关后可手动选浅色/暗色，选择会被记住（重启保持） |
-| 气泡提醒数量 | 攒满多少条气泡时提醒清理（1 ~ 20）                                                            |
-| 捕获热键     | 全局热键组合，点击后按下想要的组合即可录入；被占用会红字提示并回退                            |
-| 界面语言     | System（跟随系统）/ 中文 / English；切换后主窗与托盘提示即时生效，选择会被记住                |
+外观固定为暗色玻璃，不再提供主题开关。
+
+| 设置项       | 说明                                                                           |
+| ------------ | ------------------------------------------------------------------------------ |
+| 窗口置顶     | 开 = 板子常驻其它窗口之上（全屏应用自动让位）；关 = 允许被其它窗口遮挡         |
+| 贴边吸附     | 拖动到屏幕边缘 50px 内松手，自动贴边停驻                                       |
+| 气泡提醒数量 | 攒满多少条气泡时提醒清理（1 ~ 20）                                             |
+| 捕获热键     | 全局热键组合，点击后按下想要的组合即可录入；被占用会红字提示并回退             |
+| 界面语言     | System（跟随系统）/ 中文 / English；切换后主窗与托盘提示即时生效，选择会被记住 |
 
 ## 数据与备份
 
@@ -83,6 +87,22 @@
 **系统要求？** Windows 10 / 11（64 位）。
 
 ## 更新日志
+
+### v0.2.7
+
+**新增**
+
+- 🎨 **固定暗色玻璃外观**：全应用固定使用当前玻璃暗色令牌，移除「跟随系统 / 日夜切换」主题设置与主题判断；设置板由 7 行收为 5 行；
+- ⏳ **浮板失焦自动收起**：设置 / 归档 / 详情 / 气泡全文任一打开且窗口失焦持续 15 秒，自动收起全部浮板；重新聚焦、手动收板或切换浮板即取消计时。
+
+**优化**
+
+- DWM 背板固定深色基调，系统外观变化时重新声明，不再依赖主题设置；
+- 旧 `config.json` 的 `theme` 字段自动忽略，保存后不再写回，无需迁移。
+
+**修复**
+
+- 修复清单 / 气泡 / 归档删除在离场动画期间行塌陷、重挂闪烁与鼠标按下竞态误触后续行的问题。
 
 ### v0.2.6
 
@@ -198,7 +218,7 @@
 
 ---
 
-CapsuleTODO V0.2.6 · 仅供学习交流使用
+CapsuleTODO V0.2.7 · 仅供学习交流使用
 
 ---
 
@@ -243,7 +263,8 @@ A scratch pad with mixed text and images — switch to its tab; content saves au
 
 - **Move**: drag the title bar;
 - **Double-click the title**: hide to tray (see "Exit" to quit fully);
-- **Snap / Always-on-top**: off by default; enable in settings or the tray menu.
+- **Snap / Always-on-top**: off by default; enable in settings or the tray menu;
+- **Focus-loss auto-close**: an open Settings / Archive / Detail / bubble full-text panel closes after the window stays unfocused for 15 seconds; refocusing or closing it manually within that time keeps it open.
 
 ### Tray
 
@@ -251,12 +272,15 @@ A scratch pad with mixed text and images — switch to its tab; content saves au
 
 ## Settings
 
-| Setting        | Description                                                                      |
-| -------------- | -------------------------------------------------------------------------------- |
-| Follow system  | Theme follows Windows light/dark automatically (default on); off = pick manually |
-| Bubble limit   | How many bubbles trigger the cleanup reminder (1–20)                             |
-| Capture hotkey | Global hotkey combo; click and press the combo you want (occupied = red warning) |
-| Language       | System / 中文 / English; applies to the board and tray tips immediately          |
+The glass look is fixed dark; there is no theme switch.
+
+| Setting        | Description                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------ |
+| Always on top  | On = keep the board above other windows (steps aside for fullscreen apps); off = others cover it |
+| Snap to edge   | Drop within 50 px of a screen edge to stick there                                                |
+| Bubble limit   | How many bubbles trigger the cleanup reminder (1–20)                                             |
+| Capture hotkey | Global hotkey combo; click and press the combo you want (occupied = red warning)                 |
+| Language       | System / 中文 / English; applies to the board and tray tips immediately                          |
 
 ## Data & Backup
 
@@ -285,6 +309,22 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 **Requirements?** Windows 10 / 11 (64-bit).
 
 ## Changelog
+
+### v0.2.7
+
+**Added**
+
+- 🎨 **Fixed dark glass look**: the whole app uses the current dark glass tokens; the Follow system / Light-dark theme settings and theme branching are removed; the Settings panel drops from 7 rows to 5;
+- ⏳ **Focus-loss auto-close**: when Settings / Archive / Detail / bubble full-text is open and the window stays unfocused for 15 seconds, all floating boards close; refocusing, closing manually or switching boards cancels the timer.
+
+**Improved**
+
+- The DWM backdrop uses a fixed dark base and is re-declared when the system appearance changes, with no theme setting involved;
+- The legacy `theme` field in `config.json` is ignored and no longer written back; no migration is required.
+
+**Fixed**
+
+- Fixed row collapse, re-mount flicker and mousedown race hitting the next row during list / bubble / archive delete leave animations.
 
 ### v0.2.6
 
@@ -400,4 +440,4 @@ Right-click the tray icon → **Exit** to quit (saves the window position); doub
 
 ---
 
-CapsuleTODO V0.2.6 · For learning and exchange only
+CapsuleTODO V0.2.7 · For learning and exchange only

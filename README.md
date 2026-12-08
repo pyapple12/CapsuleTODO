@@ -19,11 +19,12 @@
 
 ## 中文版
 
-一款玻璃质感的桌面 Todo 看板——常驻桌面一隅，随手记、随手勾。常态纯透明；打开详情板/浮板且窗口聚焦时才挂真实的 Windows 亚克力，收板或失焦立即回归透明；深浅色可跟随系统或手动指定。再配上一枚全局热键，把任何软件里闪过的念头随手收进气泡。
+一款玻璃质感的桌面 Todo 看板——常驻桌面一隅，随手记、随手勾。常态纯透明；打开详情板/浮板且窗口聚焦时才挂真实的 Windows 亚克力，收板或失焦立即回归透明；全应用固定暗色玻璃外观。再配上一枚全局热键，把任何软件里闪过的念头随手收进气泡。
 
 ### ✨ 功能亮点
 
-- 🪟 **会呼吸的玻璃** —— 按需 DWM 亚克力（板开且聚焦时出现，收板/失焦即透明），主题可跟随系统或手动指定
+- 🪟 **会呼吸的玻璃** —— 按需 DWM 亚克力（板开且聚焦时出现，收板/失焦即透明），固定暗色玻璃外观
+- ⏳ **浮板失焦自动收起** —— 设置 / 归档 / 详情 / 气泡全文打开时，窗口失焦满 15 秒自动收起；重新聚焦或手动收板即取消
 - 🌐 **中英双语** —— 设置板可切换 System / 中文 / EN；主窗与托盘提示即时切换，英文启动首帧不闪中文
 - ⚡ **顺手捕获** —— 任意软件中按全局热键（默认 `Ctrl+Alt+C`），选中文字或图片直接捕获（自动复制），内容落为气泡并自动去重
 - 🖼️ **图片气泡** —— 截图 / 图片文件也能收进气泡；单击看大图、双击用系统程序开原图，复制回保真
@@ -36,7 +37,7 @@
 
 ### 📥 下载
 
-从 [Releases](../../releases) 下载 `CapsuleTODO_v0.2.6_win_x64.zip`，解压到任意目录，双击 `capsule-todo.exe` 即用——无需安装、不写注册表，首次运行自动在 exe 同级创建 `configs\` 与 `data\`。备份/迁移 = 拷走这两个文件夹。
+从 [Releases](../../releases) 下载 `CapsuleTODO_v0.2.7_win_x64.zip`，解压到任意目录，双击 `capsule-todo.exe` 即用——无需安装、不写注册表，首次运行自动在 exe 同级创建 `configs\` 与 `data\`。备份/迁移 = 拷走这两个文件夹。
 
 > 💡 Windows 10/11（64 位）。玻璃磨砂依赖系统合成器，部分 Win10 旧版本观感略有差异；macOS/Linux 适配在 Windows 版成熟后推进。
 
@@ -85,7 +86,7 @@ CapsuleTODO/
 │   │   ├── diag.rs            # 诊断日志（log / warn / console 三出口，落 data/todo.log）
 │   │   ├── dev_diag.rs        # dev-only 诊断插件（仅 dev-diag + debug 构建，release 不编译）
 │   │   ├── test_support.rs    # 测试辅助（临时图片目录 RAII，仅 cfg(test)）
-│   │   ├── settings.rs        # 设置持久化（位置 / 上限 / 热键 / 置顶 / 吸附 / 主题 / 语言）
+│   │   ├── settings.rs        # 设置持久化（位置 / 上限 / 热键 / 置顶 / 吸附 / 语言）
 │   │   ├── locale.rs          # 界面语言解析（中英两值 + 系统语言探测 + 守候判据）
 │   │   ├── paths.rs           # 运行时数据双落址（configs/ + data/ + data/images/ + 日志）
 │   │   ├── capture.rs         # 圈选捕获（剪贴板等待状态机 + 合成复制 + 终端守卫）
@@ -136,6 +137,7 @@ CapsuleTODO/
 - ✅ 一期 —— 玻璃待办板（勾选入档 / 图文详情 / 拖拽排序）
 - ✅ 二期 —— 剪贴板气泡 + 全局热键 + 白板（含图片气泡、气泡 / 白板图文块）
 - ✅ 多语言化 —— 中英双语 + 语言设置（V0.2.6 已完成）
+- ✅ 固定暗色外观 + 浮板失焦自动收（V0.2.7 已完成）
 - ⏳ macOS / Linux 适配（暂缓）
 - 🔭 三期 —— AI 辅助规范待办（暂缓，仅记录）
 
@@ -159,11 +161,12 @@ CapsuleTODO/
 
 ## English
 
-A glassmorphic desktop TODO board that lives in the corner of your screen — normally fully transparent; real Windows Acrylic appears only while a detail/floating board is open and focused, and is removed as soon as the board closes or focus leaves. The theme can follow the OS or be set manually. Plus a global hotkey to sweep fleeting thoughts from any app into bubbles.
+A glassmorphic desktop TODO board that lives in the corner of your screen — normally fully transparent; real Windows Acrylic appears only while a detail/floating board is open and focused, and is removed as soon as the board closes or focus leaves. It uses a fixed dark glass look. Plus a global hotkey to sweep fleeting thoughts from any app into bubbles.
 
 ### ✨ Highlights
 
-- 🪟 **Glass that breathes** — on-demand DWM Acrylic (only while a board is open and focused; transparent when closed or unfocused), theme follows the OS or a manual choice
+- 🪟 **Glass that breathes** — on-demand DWM Acrylic (only while a board is open and focused; transparent when closed or unfocused) with a fixed dark glass look
+- ⏳ **Focus-loss auto-close** — when Settings / Archive / Detail / bubble full-text is open and the window stays unfocused for 15 seconds, all boards close; refocusing or closing manually cancels the timer
 - 🌐 **Chinese + English** — switch System / 中文 / EN in Settings; the board and tray tips update instantly, and the English first frame never flashes Chinese
 - ⚡ **Frictionless capture** — press the global hotkey (default `Ctrl+Alt+C`) anywhere, even with text selected (auto-copy & capture); snippets land as bubbles, deduplicated automatically
 - 🖼️ **Image bubbles** — screenshots and image files land as bubbles too; click to view large, double-click to open the original, copy back faithfully
@@ -176,7 +179,7 @@ A glassmorphic desktop TODO board that lives in the corner of your screen — no
 
 ### 📥 Download
 
-Grab `CapsuleTODO_v0.2.6_win_x64.zip` from [Releases](../../releases), unzip anywhere, and run `capsule-todo.exe`. No installer, no registry writes — first launch creates `configs\` and `data\` next to the exe. To back up or migrate, just copy those two folders.
+Grab `CapsuleTODO_v0.2.7_win_x64.zip` from [Releases](../../releases), unzip anywhere, and run `capsule-todo.exe`. No installer, no registry writes — first launch creates `configs\` and `data\` next to the exe. To back up or migrate, just copy those two folders.
 
 > 💡 Windows 10/11 x64. The acrylic effect depends on the OS compositor; older Win10 builds may look slightly different. macOS/Linux support is planned after the Windows release matures.
 
@@ -225,7 +228,7 @@ CapsuleTODO/
 │   │   ├── diag.rs            # diagnostic log (log / warn / console, writes data/todo.log)
 │   │   ├── dev_diag.rs        # dev-only diagnostics plugin (dev-diag + debug builds only)
 │   │   ├── test_support.rs    # test helpers (temp image dir RAII, cfg(test) only)
-│   │   ├── settings.rs        # settings persistence (position / limit / hotkey / on-top / snap / theme)
+│   │   ├── settings.rs        # settings persistence (position / limit / hotkey / on-top / snap)
 │   │   ├── paths.rs           # runtime dual-location paths (configs/ + data/ + data/images/ + log)
 │   │   ├── capture.rs         # selection capture (clipboard-wait state machine + synthetic copy + console guard)
 │   │   ├── clipboard_image.rs # clipboard image I/O (codecs + file refs + preview generation)
@@ -274,6 +277,7 @@ CapsuleTODO/
 - ✅ Phase 1 — glass todo board (check, archive, rich-text detail, drag reorder)
 - ✅ Phase 2 — clipboard bubbles + global hotkey + whiteboard (incl. image bubbles, rich text + image blocks)
 - ✅ Internationalization — Chinese + English UI with a language setting (V0.2.6, completed)
+- ✅ Fixed dark look + focus-loss auto-close (V0.2.7, completed)
 - ⏳ macOS / Linux adaptors (deferred)
 - 🔭 Phase 3 — AI-assisted todo structuring (deferred, recorded only)
 

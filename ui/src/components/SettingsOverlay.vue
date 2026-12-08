@@ -4,20 +4,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { bindOverlayState, syncVeils } from "../composables/useVeils";
 import { t, type LanguageMode } from "../i18n";
 
-// ===== 设置板（design panels.js setSettings + theme.js 1:1 移植）：主题双开关
-// （跟随系统 + 日夜切换）与气泡提醒数量步进（1~20，PL014.2 起落库持久化）。与归档
-// 板同构：齿轮原点缩放飞出、双出口收板（再点齿轮 / 点板外）、三板互斥（经 opened
-// 上抛父级）、开板保色（.open）。主题三态落 :root[data-theme]（glass.css 双块令牌
-// 接管），换档后上抛 themeChanged 让标题粒子按新 accent 换色（2026-09-30 资源
-// 定案：换色不重建）=====
+// ===== 设置板（design panels.js setSettings 移植）：5 行设置（置顶 / 吸附 / 气泡上限 /
+// 热键 / 语言）与气泡提醒数量步进（1~20，PL014.2 起落库持久化）。与归档板同构：
+// 齿轮原点缩放飞出、双出口收板（再点齿轮 / 点板外）、三板互斥（经 opened 上抛父级）、
+// 开板保色（.open）=====
 
 const emit = defineEmits<{
   opened: [];
-  themeChanged: [];
   "update:maxBubbles": [value: number];
   "update:alwaysOnTop": [value: boolean];
   "update:snapToEdge": [value: boolean];
-  "update:theme": [value: number];
   "update:language": [value: LanguageMode];
 }>();
 
@@ -28,8 +24,6 @@ const props = defineProps<{
   alwaysOnTop: boolean;
   /** 贴边吸附开关（PL017，父级持有落库） */
   snapToEdge: boolean;
-  /** 主题三态（FIX013.2 持久化：0 跟随/1 浅/2 暗，父级持有落库） */
-  theme: number;
   /** 界面语言模式（PL029：system / zh-CN / en-US） */
   language: LanguageMode;
   /** 语言保存失败短错误（父级 10s 自隐） */
@@ -123,92 +117,10 @@ function onDocClick(e: MouseEvent): void {
   close();
 }
 
-// —— 主题三态（theme.js 1:1）：0 跟随系统 / 1 浅色 / 2 暗色 ——
-// FIX011 后默认值（用户定案 2026-10-03）：首启 = 跟随系统（0）。原为 design 原型
-// 的"手动模式按系统当前值播种"（systemDark.matches ? 2 : 1），视觉与跟随无异但
-// 三态开关语义脱离跟随——现改种子 0，watch immediate 走删 data-theme 分支交还
-// CSS media query 跟随（与 design 有意分叉，登记）
-const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
-const themeIdx = ref<0 | 1 | 2>(0);
-// 跟随模式下系统深浅变化的刷新触发器：matchMedia.matches 不是响应式源，
-// computed 里读它不会自动重算——onSystemChange 里 bump 一次驱动档位显示跟随
-const systemTick = ref(0);
-
-const followChecked = computed(() => themeIdx.value === 0);
-const daynightDisabled = computed(() => themeIdx.value === 0);
-const daynightChecked = computed(() => {
-  systemTick.value; // 响应式依赖登记（A9）
-  return themeIdx.value === 0 ? systemDark.matches : themeIdx.value === 2;
-});
-const daynightDesc = computed(() =>
-  themeIdx.value === 0 ? t("settings.daynightFollow") : t("settings.daynightManual"),
-);
-
-/** 档位应用与界面同步：data-theme 落根元素（跟随 = 移除），换档后粒子按新 accent 换色 */
-function applyTheme(idx: 0 | 1 | 2): void {
-  if (themeIdx.value === idx) return;
-  themeIdx.value = idx;
-}
-
-// FIX013.2：主题持久化下行链——父级启动回读（settings_get_theme）与 prefs-changed
-// 广播经 prop 驱动本组件档位；本组件切档走 saveTheme 成功后上抛 update:theme
-watch(
-  () => props.theme,
-  (t) => {
-    const idx = (t === 1 || t === 2 ? t : 0) as 0 | 1 | 2;
-    if (idx !== themeIdx.value) themeIdx.value = idx;
-  },
-  { immediate: true },
-);
-
-watch(
-  themeIdx,
-  (idx) => {
-    if (idx === 0) {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = idx === 2 ? "dark" : "light";
-    }
-    emit("themeChanged");
-  },
-  { immediate: true },
-);
-
-/** 主题切档落库（FIX013.2 持久化）：成功后应用档位并上抛父级；失败落日志不改
- * 观感，开关 DOM 手工回拨——computed 值未变时 Vue 不会重置原生 checkbox
- *（toggleAlwaysOnTop 同款先例） */
-async function saveTheme(idx: 0 | 1 | 2, e: Event): Promise<void> {
-  try {
-    await invoke("settings_set_theme", { theme: idx });
-    applyTheme(idx);
-    emit("update:theme", idx);
-  } catch (err) {
-    console.error("保存主题设置失败", err);
-    const input = e.target as HTMLInputElement;
-    input.checked = !input.checked;
-  }
-}
-
-/** 跟随系统开关：关闭瞬间以系统当前深浅作为日夜档起始（design 定案） */
-function onFollowChange(e: Event): void {
-  const on = (e.target as HTMLInputElement).checked;
-  void saveTheme(on ? 0 : systemDark.matches ? 2 : 1, e);
-}
-
-function onDaynightChange(e: Event): void {
-  void saveTheme((e.target as HTMLInputElement).checked ? 2 : 1, e);
-}
-
-/** 跟随期间系统深浅实时变化 → 界面档位同步（design theme.js syncThemeControls 同款；
- * bump 触发器让读 matches 的 computed 重算，A9） */
-function onSystemChange(): void {
-  systemTick.value += 1;
-  if (themeIdx.value === 0) emit("themeChanged");
-}
+// 固定暗色外观：无开关状态。
 
 onMounted(() => {
   document.addEventListener("click", onDocClick);
-  systemDark.addEventListener("change", onSystemChange);
   document.addEventListener("keydown", onHotkeyKeydown, true);
   void refreshBubbleLimit();
   void invoke<string>("settings_get_bubble_hotkey")
@@ -218,7 +130,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
-  systemDark.removeEventListener("change", onSystemChange);
   document.removeEventListener("keydown", onHotkeyKeydown, true);
   if (hotkeyRecording.value) cancelHotkeyRecord(); // PATCH002.85：卸载时恢复旧热键
   window.clearTimeout(hotkeyRecordTimer);
@@ -385,57 +296,7 @@ async function toggleSnapToEdge(e: Event): Promise<void> {
   <div ref="overlay" class="settings-overlay" :class="{ open: isOpen }" @mousedown="onOverlayDown">
     <div class="board-glass">
       <p class="board-title">{{ t("settings.title") }}</p>
-      <div class="setting-row inline">
-        <div>
-          <p class="setting-name">{{ t("settings.followSystem") }}</p>
-          <p class="setting-desc">{{ t("settings.followDesc") }}</p>
-        </div>
-        <div class="setting-control">
-          <label class="switch">
-            <input type="checkbox" :checked="followChecked" @change="onFollowChange" />
-            <span class="slider"></span>
-          </label>
-        </div>
-      </div>
-      <div class="setting-row inline">
-        <div>
-          <p class="setting-name">{{ t("settings.daynight") }}</p>
-          <p class="setting-desc">{{ daynightDesc }}</p>
-        </div>
-        <div class="setting-control">
-          <label class="theme-switch" :class="{ 'is-disabled': daynightDisabled }">
-            <input
-              type="checkbox"
-              class="theme-switch__checkbox"
-              :checked="daynightChecked"
-              :disabled="daynightDisabled"
-              @change="onDaynightChange"
-            />
-            <div class="theme-switch__container">
-              <div class="theme-switch__clouds"></div>
-              <div class="theme-switch__stars-container">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 55" fill="none">
-                  <path
-                    fill-rule="evenodd"
-                    clip-rule="evenodd"
-                    d="M135.831 3.00688C135.055 3.85027 134.111 4.29946 133 4.35447C134.111 4.40947 135.055 4.85867 135.831 5.71123C136.607 6.55462 136.996 7.56303 136.996 8.72727C136.996 7.95722 137.172 7.25134 137.525 6.59129C137.886 5.93124 138.372 5.39954 138.98 5.00535C139.598 4.60199 140.268 4.39114 141 4.35447C139.88 4.2903 138.936 3.85027 138.16 3.00688C137.384 2.16348 136.996 1.16425 136.996 0C136.996 1.16425 136.607 2.16348 135.831 3.00688ZM31 23.3545C32.1114 23.2995 33.0551 22.8503 33.8313 22.0069C34.6075 21.1635 34.9956 20.1642 34.9956 19C34.9956 20.1642 35.3837 21.1635 36.1599 22.0069C36.9361 22.8503 37.8798 23.2903 39 23.3545C38.2679 23.3911 37.5976 23.602 36.9802 24.0053C36.3716 24.3995 35.8864 24.9312 35.5248 25.5913C35.172 26.2513 34.9956 26.9572 34.9956 27.7273C34.9956 26.563 34.6075 25.5546 33.8313 24.7112C33.0551 23.8587 32.1114 23.4095 31 23.3545ZM0 36.3545C1.11136 36.2995 2.05513 35.8503 2.83131 35.0069C3.6075 34.1635 3.99559 33.1642 3.99559 32C3.99559 33.1642 4.38368 34.1635 5.15987 35.0069C5.93605 35.8503 6.87982 36.2903 8 36.3545C7.26792 36.3911 6.59757 36.602 5.98015 37.0053C5.37155 37.3995 4.88644 37.9312 4.52481 38.5913C4.172 39.2513 3.99559 39.9572 3.99559 40.7273C3.99559 39.563 3.6075 38.5546 2.83131 37.7112C2.05513 36.8587 1.11136 36.4095 0 36.3545ZM56.8313 24.0069C56.0551 24.8503 55.1114 25.2995 54 25.3545C55.1114 25.4095 56.0551 25.8587 56.8313 26.7112C57.6075 27.5546 57.9956 28.563 57.9956 29.7273C57.9956 28.9572 58.172 28.2513 58.5248 27.5913C58.8864 26.9312 59.3716 26.3995 59.9802 26.0053C60.5976 25.602 61.2679 25.3911 62 25.3545C60.8798 25.2903 59.9361 24.8503 59.1599 24.0069C58.3837 23.1635 57.9956 22.1642 57.9956 21C57.9956 22.1642 57.6075 23.1635 56.8313 24.0069ZM81 25.3545C82.1114 25.2995 83.0551 24.8503 83.8313 24.0069C84.6075 23.1635 84.9956 22.1642 84.9956 21C84.9956 22.1642 85.3837 23.1635 86.1599 24.0069C86.9361 24.8503 87.8798 25.2903 89 25.3545C88.2679 25.3911 87.5976 25.602 86.9802 26.0053C86.3716 26.3995 85.8864 26.9312 85.5248 27.5913C85.172 28.2513 84.9956 28.9572 84.9956 29.7273C84.9956 28.563 84.6075 27.5546 83.8313 26.7112C83.0551 25.8587 82.1114 25.4095 81 25.3545ZM136 36.3545C137.111 36.2995 138.055 35.8503 138.831 35.0069C139.607 34.1635 139.996 33.1642 139.996 32C139.996 33.1642 140.384 34.1635 141.16 35.0069C141.936 35.8503 142.88 36.2903 144 36.3545C143.268 36.3911 142.598 36.602 141.98 37.0053C141.372 37.3995 140.886 37.9312 140.525 38.5913C140.172 39.2513 139.996 39.9572 139.996 40.7273C139.996 39.563 139.607 38.5546 138.831 37.7112C138.055 36.8587 137.111 36.4095 136 36.3545ZM101.831 49.0069C101.055 49.8503 100.111 50.2995 99 50.3545C100.111 50.4095 101.055 50.8587 101.831 51.7112C102.607 52.5546 102.996 53.563 102.996 54.7273C102.996 53.9572 103.172 53.2513 103.525 52.5913C103.886 51.9312 104.372 51.3995 104.98 51.0053C105.598 50.602 106.268 50.3911 107 50.3545C105.88 50.2903 104.936 49.8503 104.16 49.0069C103.384 48.1635 102.996 47.1642 102.996 46C102.996 47.1642 102.607 48.1635 101.831 49.0069Z"
-                    fill="currentColor"
-                  ></path>
-                </svg>
-              </div>
-              <div class="theme-switch__circle-container">
-                <div class="theme-switch__sun-moon-container">
-                  <div class="theme-switch__moon">
-                    <div class="theme-switch__spot"></div>
-                    <div class="theme-switch__spot"></div>
-                    <div class="theme-switch__spot"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </label>
-        </div>
-      </div>
+      <!-- 设置行从置顶开始 -->
       <div class="setting-row inline">
         <div>
           <p class="setting-name">{{ t("settings.alwaysOnTop") }}</p>

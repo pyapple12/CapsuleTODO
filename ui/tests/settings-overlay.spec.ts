@@ -33,7 +33,6 @@ describe("SettingsOverlay 热键失败恢复（FIX015.26）", () => {
         maxBubbles: 5,
         alwaysOnTop: false,
         snapToEdge: false,
-        theme: 0,
         language: "system",
       },
     });
@@ -70,6 +69,13 @@ describe("SettingsOverlay 热键失败恢复（FIX015.26）", () => {
     await flushPromises();
 
     expect(resumeCalls).toBe(1);
+  });
+
+  it("固定暗色：仅 5 行且无主题开关", () => {
+    expect(wrapper!.findAll(".setting-row")).toHaveLength(5);
+    expect(wrapper!.findAll(".theme-switch")).toHaveLength(0);
+    expect(wrapper!.text()).not.toContain("跟随系统");
+    expect(wrapper!.text()).not.toContain("日夜切换");
   });
 
   it("语言行三态点击上抛 update:language", async () => {

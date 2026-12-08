@@ -6,7 +6,7 @@
 //!
 //! 接入面与 AccentPolicy 同级（DWM 窗口属性），不初始化应用侧组合引擎——路线①
 //! 实证的组合引擎/WebView2 同线程互斥风险在此不存在（AccentPolicy 同面已实证
-//! 渲染正常）。系统背板零参数：观感由系统按主题定，不可调。
+//! 渲染正常）。系统背板零参数：固定深色基调，模糊强度不可调。
 //! 切换失败落日志维持前态（容错白名单 PL001.3 同款纪律：材质纯装饰层不阻断主流程）。
 //! Windows 专属；DwmSetWindowAttribute 为公开 API（dwmapi.lib 标准导入）。
 //!
@@ -70,7 +70,7 @@ const DWMWA_BORDER_COLOR: u32 = 34;
 #[cfg(target_os = "windows")]
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 
-/// DWMWCP_ROUND：系统标准圆角（半径随系统主题）
+/// DWMWCP_ROUND：系统标准圆角
 #[cfg(target_os = "windows")]
 const DWMWCP_ROUND: u32 = 2;
 
@@ -82,15 +82,6 @@ const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const u32, size: u32) -> i32;
-}
-
-/// FIX014.24：应用主题三态 → DWM 深色声明。`0` 跟随系统，`1` 浅色，`2` 暗色。
-pub fn is_dark(theme: u8, system_dark: bool) -> bool {
-    match theme {
-        1 => false,
-        2 => true,
-        _ => system_dark,
-    }
 }
 
 // —— 私有纯 FFI 核（收裸句柄；供公开壳复用，亦保留裸句柄入口）——
@@ -122,13 +113,13 @@ fn hide_active_border_raw(hwnd: isize) {
     }
 }
 
-/// 窗口框架风格一次性整定（setup 调用）：①按窗口主题声明深色模式——未声明时
+/// 窗口框架风格整定（setup / 开板 / 系统外观变化时调用）：①固定深色声明——未声明时
 /// DWM 背板按浅色基调渲染（深色主题系统上白雾化，2026-09-29 实测"变白"根因）；
 /// ②隐藏激活边框（复用 [`hide_active_border_raw`]）——背板挂载后 DWM 按完整窗口框架
 /// 渲染，Win11 活动描边显形（实测蓝色一圈根因）
 #[cfg(target_os = "windows")]
-fn apply_frame_style_raw(hwnd: isize, dark: bool) {
-    let dark_flag = dark as u32;
+fn apply_frame_style_raw(hwnd: isize) {
+    let dark_flag: u32 = 1;
     let hr_dark =
         unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_flag, 4) };
     if hr_dark != 0 {
@@ -168,17 +159,17 @@ pub fn set_backdrop<W: WinHandle>(window: &W, on: bool) {
 #[cfg(not(target_os = "windows"))]
 pub fn set_backdrop<W: WinHandle>(_window: &W, _on: bool) {}
 
-/// 窗口框架风格整定（深色模式声明 + 边框隐藏）
+/// 窗口框架风格整定（固定深色声明 + 边框隐藏）
 #[cfg(target_os = "windows")]
-pub fn apply_frame_style<W: WinHandle>(window: &W, dark: bool) {
+pub fn apply_frame_style<W: WinHandle>(window: &W) {
     if let Some(hwnd) = window.win_hwnd() {
-        apply_frame_style_raw(hwnd, dark);
+        apply_frame_style_raw(hwnd);
     }
 }
 
 /// 窗口框架风格整定（非 Windows 空桩）
 #[cfg(not(target_os = "windows"))]
-pub fn apply_frame_style<W: WinHandle>(_window: &W, _dark: bool) {}
+pub fn apply_frame_style<W: WinHandle>(_window: &W) {}
 
 /// 隐藏 Win11 激活描边（PATCH002.63，浮窗整定**第二步**）：主窗由 [`apply_frame_style`]
 /// 一并做，两个托盘浮窗**须单独调用**（此前只抄了圆角 ⇒ 浮窗获焦时窗口外显一圈蓝框）。
@@ -205,18 +196,3 @@ pub fn apply_round_corners<W: WinHandle>(window: &W) {
 /// 窗口系统圆角（非 Windows 空桩）
 #[cfg(not(target_os = "windows"))]
 pub fn apply_round_corners<W: WinHandle>(_window: &W) {}
-
-#[cfg(test)]
-mod tests {
-    use super::is_dark;
-
-    /// FIX014.24：应用主题三态解析——手动浅/暗覆盖系统，跟随态透传系统值。
-    #[test]
-    fn app_theme_resolves_dwm_dark_flag() {
-        assert!(!is_dark(1, true));
-        assert!(is_dark(2, false));
-        assert!(is_dark(0, true));
-        assert!(!is_dark(0, false));
-        assert!(!is_dark(99, false), "越界值回退跟随系统，不应强制暗色");
-    }
-}

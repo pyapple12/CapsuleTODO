@@ -28,10 +28,9 @@ import { applyLocaleTag, initLanguage, setLanguageMode, t, type LanguageMode } f
 
 const titleEl = ref<HTMLHeadingElement | null>(null);
 const topbarEl = ref<HTMLElement | null>(null);
-// 粒子引擎句柄：设置板换主题（accent 变色）后 refresh 换色不重建（2026-09-30
-// 资源定案：重建会重播开场汇聚动画 = 切主题资源峰值主因）
+// 粒子引擎句柄：仅持有 destroy（固定暗色，无换色 refresh）
 // （shallowRef：volar 对裸 let 的模板收窄会把回调内赋值判成 never，实测 TS2339）
-const titleFX = shallowRef<{ refresh: () => void; destroy: () => void } | null>(null);
+const titleFX = shallowRef<{ destroy: () => void } | null>(null);
 // FIX013.5：两套件清理句柄——套件在 onMounted 异步上下文初始化，其内部卸载钩子
 // 不生效（Vue 铁律），destroy 由顶层 onUnmounted 显式调用
 let titleFXDestroy: (() => void) | null = null;
@@ -272,8 +271,6 @@ const maxBubbles = ref(5);
 //（初值 false 对齐 V0.2.0.0 首启默认关定案——拉取失败降级态显示与真机一致，FIX013.1）
 const alwaysOnTop = ref(false);
 const snapToEdge = ref(false);
-// 主题三态（FIX013.2 持久化：0 跟随/1 浅/2 暗），设置板切档落库
-const theme = ref(0);
 // 界面语言模式（PL029）：system / zh-CN / en-US；初值 system，命令成功后覆盖
 const language = ref<LanguageMode>("system");
 const languageError = ref("");
@@ -334,13 +331,11 @@ async function refreshMaxBubbles(): Promise<void> {
   }
 }
 
-/** 拉取窗口偏好（PL017 置顶/吸附 + FIX013.2 主题三态；失败保持默认 false/0，
- * 对齐 V0.2.0.0 首启定案） */
+/** 拉取窗口偏好（PL017 置顶/吸附；失败保持默认 false，对齐 V0.2.0.0 首启定案） */
 async function refreshWindowPrefs(): Promise<void> {
   try {
     alwaysOnTop.value = await invoke<boolean>("settings_get_always_on_top");
     snapToEdge.value = await invoke<boolean>("settings_get_snap_to_edge");
-    theme.value = await invoke<number>("settings_get_theme");
   } catch (err) {
     console.error("窗口偏好拉取失败", err);
   }
@@ -455,6 +450,24 @@ function syncBoardBackdrop(): void {
 
 watch([boardOpen, windowFocused, windowDragging], syncBoardBackdrop);
 
+// —— PATCH006 失焦 15s 自动收全部浮板（CP 口径）——
+// 板开 + 窗口失焦持续满 15s ⇒ 设置 / 归档 / 详情 / 气泡全文一起收；重新聚焦 /
+// 手动收板 / 三板互斥切换即清计时。与亚克力「失焦立即摘」解耦。
+const BOARD_AUTOCLOSE_MS = 15_000;
+let boardAutocloseTimer: number | undefined;
+
+watch([windowFocused, boardOpen], () => {
+  window.clearTimeout(boardAutocloseTimer);
+  boardAutocloseTimer = undefined;
+  if (windowFocused.value || !boardOpen.value) return;
+  boardAutocloseTimer = window.setTimeout(() => {
+    boardAutocloseTimer = undefined;
+    settingsRef.value?.close();
+    archiveRef.value?.close();
+    closeDetail();
+  }, BOARD_AUTOCLOSE_MS);
+});
+
 /** 标记"开始拖拽"（PATCH002.61）：置位 + 起安全阀（防 `drag-end` 丢失致永久屏蔽） */
 function markWindowDragStart(): void {
   windowDragging.value = true;
@@ -511,7 +524,6 @@ onMounted(async () => {
   unlistenPrefsChanged = await listen<PrefsView>("prefs-changed", (event) => {
     alwaysOnTop.value = event.payload.always_on_top;
     snapToEdge.value = event.payload.snap_to_edge;
-    theme.value = event.payload.theme;
   }).catch((err) => {
     console.error("prefs-changed 监听注册失败", err);
     return undefined;
@@ -577,6 +589,9 @@ onUnmounted(() => {
   window.clearTimeout(dragSafetyTimer);
   window.clearTimeout(backdropOnTimer);
   window.clearTimeout(backdropOffTimer);
+  window.clearTimeout(boardAutocloseTimer);
+  boardAutocloseTimer = undefined;
+  boardOpen.value = false;
   window.clearTimeout(listRefreshTimer);
   clearDetailArchiveClose();
   titleFXDestroy?.(); // FIX013.5：粒子/拖拽套件显式清理
@@ -622,18 +637,16 @@ onUnmounted(() => {
       @changed="onListChanged"
       @opened="onArchiveOpened"
     />
-    <!-- 设置板（PL014 前置）：齿轮开合 + 主题双开关 + 气泡提醒步进；互斥经 opened 上抛 -->
+    <!-- 设置板（PL014 前置）：齿轮开合 + 气泡提醒步进；互斥经 opened 上抛 -->
     <SettingsOverlay
       ref="settingsRef"
       v-model:max-bubbles="maxBubbles"
       v-model:always-on-top="alwaysOnTop"
       v-model:snap-to-edge="snapToEdge"
-      v-model:theme="theme"
       :language="language"
       :language-error="languageError"
       @update:language="onLanguageChange"
       @opened="onSettingsOpened"
-      @theme-changed="titleFX?.refresh()"
     />
     <!-- 详情板（PL010.5）：todo 非 null 即开；三板互斥由其内部 syncVeils 联动；
          anchor = 被点行中心（A3 飞出原点）。close 双清——只清 bubble 时同一条 todo
@@ -655,8 +668,8 @@ onUnmounted(() => {
 </style>
 
 <style scoped>
-/* 玻璃板（全窗单层）：恒纯 alpha 透明 + 30% 纱（浅白/暗黑双主题，保可读）+ 亮边
-   + rim + 落影；聚焦态纱退 0%（透明度靠背后桌面透出）；8px 圆角对齐系统窗口圆角 */
+/* 玻璃板（全窗单层）：恒纯 alpha 透明 + 30% 黑纱（固定暗色，保可读）+ 亮边
+   + rim + 落影；聚焦态与失焦态同为 30% 黑纱；8px 圆角对齐系统窗口圆角 */
 .glass-card {
   position: relative;
   display: flex;
@@ -674,8 +687,7 @@ onUnmounted(() => {
   font-family: var(--font-stack);
 }
 
-/* 纱体色层：叠在透明底之上、内容之下；分态浓度（PL011 用户定案）——
-   失焦透明态 30% 纱保可读，聚焦态退 0%（恒纯 alpha 定案，无背板磨砂） */
+/* 纱体色层：叠在透明底之上、内容之下；固定暗色 30% 黑纱（聚焦 / 失焦同值） */
 .glass-card::before {
   content: "";
   position: absolute;
@@ -687,8 +699,7 @@ onUnmounted(() => {
 }
 
 .glass-card.focused::before {
-  /* PATCH002.67（甲·CP 方案，2026-10-20 用户定案）：暗色下聚焦态**不再退 0%**，
-     仍保留整卡纱 30%（令牌暗色块给 `var(--glass-bg)`，浅色块给 `transparent` ⇒ 浅色零变化） */
+  /* 固定暗色：聚焦态与失焦态同为 30% 黑纱（`--glass-focus-bg: var(--glass-bg)`） */
   background: var(--glass-focus-bg);
 }
 

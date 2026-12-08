@@ -8,7 +8,7 @@
   gap: 6px;
 }
 
-/* 输入框：uiverse plastic-parrot-88 改造（聚焦环改主题 accent 色 + 底色与面板统一 + 正常字体——用户定案） */
+/* 输入框：uiverse plastic-parrot-88 改造（聚焦环改 accent 色 + 底色与面板统一 + 正常字体——用户定案） */
 .input {
   flex: 1;
   min-width: 0;
@@ -32,7 +32,7 @@
     var(--panel-stroke),
     0 0 0 2px var(--input-focus-ring),
     0 10px 15px -3px var(--input-focus-glow),
-    0 4px 6px -4px var(--input-focus-glow); /* 聚焦：主题色环 + 柔光 */
+    0 4px 6px -4px var(--input-focus-glow); /* 聚焦：accent 色环 + 柔光 */
 }
 
 .input::placeholder {

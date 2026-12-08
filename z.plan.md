@@ -7,6 +7,7 @@
 
 （从新到旧；版本号 = 提交四段式，详见 AGENTS.md 版本线）
 
+- **V0.2.7.2 固定暗色外观与浮板失焦自动收（PL030 + PATCH006）**（2026-12-09：全应用固定玻璃暗色、删除主题设置与主题判断、设置板 7→5 行、DWM 固定暗色；浮板失焦 15s 自动收；前端 227 / 38 文件、Rust 351 lib + 4 集成全绿；用户 live 验收通过；随 v0.2.7 发布）→ 附录 PL030 / PATCH006
 - **PATCH005 拖拽离场标记与层级令牌**（2026-12-08：`data-leaving` 统一 + `--z-drag` 令牌；前端 215 / 36 文件、三域 live 拖拽 / 删除 / 清空 / mousedown 先于离场竞态通过）→ 附录 PATCH005
 - **V0.2.6.1 中英双语与语言设置（PL029）**（2026-12-07：中英双语 + 设置板语言三态 + 首帧语言注入 + 系统语言守候 + 图片气泡预览双语；Rust 356 lib、前端 209 / 35 文件全绿；用户 live 验收通过；随 v0.2.6 发布）→ 附录 PL029
 - **V0.2.5.4 气泡与白板块模型（PL028）**（2026-12-06：统一 `blocks` 表 + 三域迁移；气泡捕获切块 / 只读详情 / 角标；白板接入编辑器；Rust 342 lib + 4 integration、前端 194 / 31 文件绿；2026-12-07 用户 live 基本路径验收通过；随 v0.2.5 发布）→ 附录 PL028
@@ -65,8 +66,6 @@
 ## 二、待完成
 
 **暂缓：macOS/Linux 适配**（2026-12-06 用户定案暂时不弄；保留记录，触发时重评。玻璃材质分平台分支已有 cfg 骨架，托盘 / 热键 / 吸附的 Win32 直连模块需平台等价层）。
-
-**PL030 固定玻璃暗色外观**（2026-12-08 立项，见附录 PL030；当前不单独发版；本批修改版本线为 `0.2.7`）。
 
 近期小项：
 
@@ -190,7 +189,7 @@
 | T27 | 归档开板重拉（FIX017.16）                                                                            | A017                | 触发重评：连续运行 >7 天且清单零变更后开归档出现超期行，或首次拉取失败后板空；当前触发窗口长但无数据变更，不做开板重拉                                        |
 | T28 | 粘贴在飞编辑/关板竞态（FIX017.18）                                                                   | A017                | 触发重评：长粘贴在飞期间编辑/关板/切源导致真实落库错误或数据损坏；冻结会破坏长粘贴体验，按用户定案接受竞态，不改代码                                          |
 | T29 | 详情标题非空保存失败回滚/提示（FIX017.19）                                                           | A017                | 触发重评：真实 `todo_rename` 失败且需要可见回滚；空标题 Enter 预防已实现，剩余失败路径不做                                                                    |
-| T30 | 设置板收起态主题开关命中（FIX017.21）                                                                | A017                | 触发重评：0.4s 退场窗口内点击原位置实际误切主题并落库；当前窗口窄，不做子元素 pointer-events 修复。**PL030 已立项：将删除主题开关，实施后 T30 失效。**        |
+| T30 | 设置板收起态主题开关命中（FIX017.21）                                                                | A017                | 触发重评：0.4s 退场窗口内点击原位置实际误切主题并落库；当前窗口窄，不做子元素 pointer-events 修复。**PL030 已实施：主题开关已删除，T30 失效。**               |
 | T31 | 单实例命名对象抢注（FIX017.23）                                                                      | A017                | 触发重评：出现真实启动被占名阻止、双击不唤前或双开反馈；当前需本机进程主动预建同名对象，不做 SID/随机令牌改造                                                 |
 | T32 | HTML 先解码后块数闸门（FIX017.25）                                                                   | A017                | 触发重评：超大/超多图 HTML 粘贴实测卡顿或内存峰值；当前命令在阻塞线程执行且最终仍校验拒绝，不做两阶段计划                                                     |
 | T33 | HTML >2MB 截断内嵌图导致粘贴失败（A018 P2-1/FIX018.1）                                               | A018                | 用户定案条件豁免：触发需 >2MB HTML 且截断点落入 data URL；按当前口径不修，出现真实大图复制往返失败反馈时重评                                                  |
@@ -2172,7 +2171,7 @@ A015 **T9–T15/P41–P46**、A016 **T16–T21**、A017 **T22–T32/P47–P48**�
 
 > 背景：用户 2026-12-08 定案：**不要浅色、不要主题**；设置板删除「跟随系统」与「日夜切换」，全应用固定当前玻璃暗色外观。
 > 范围：`ui/` 主题 UI / 状态 / CSS + `core/` settings / commands / DWM；**零数据库 schema、零玻璃配方结构改动（只固定现有暗色令牌值）**。
-> 发版：**当前不单独发版、不打 tag、不建 Release**；本批修改版本线为 `0.2.7`（不是 `0.2.6`）。
+> 发版：已随 **V0.2.7** 发布（2026-12-09，tag `v0.2.7`）；本批改动版本线 `0.2.7`。
 > `design/` 实验场：保留主题三态作历史对照；`glass.css` 单一来源声明与 `design/README` 落地规则同步改写，不迁主题控件。
 
 ### 一、设计与落点
@@ -2232,18 +2231,18 @@ A015 **T9–T15/P41–P46**、A016 **T16–T21**、A017 **T22–T32/P47–P48**�
 5. **文档与豁免**
 
    - `AGENTS.md`：技术栈「玻璃效果」——「窗口一次性整定深色模式声明」改「窗口创建时固定深色声明，系统外观变化时重声明」，「背板基调对齐主题」改固定深色声明，「前端 30% 分态纱保留（聚焦纱退 0%）」改「固定 30% 黑纱（聚焦/失焦同值）」；`settings.rs` 目录树删「主题三态 theme」与「上限/主题越界钳制」中的主题；容错白名单**保留 max_bubbles 条目，仅删 FIX013.2 theme 扩围句与 `clamp_theme` 引用**，「主题/DWM 读取设置锁失败回跟随系统」整条删；环境陷阱「深浅色主题跟随」改固定暗色。
-   - `README.md`：当前功能描述**改写**为固定暗色（中英第 22/26/162/166 行）——中文改「固定暗色玻璃」、英文改「a fixed dark glass look」并融入整段句子（不能只替换短语），删除「跟随系统 / 手动指定」；目录树 `settings.rs` 删「主题 / theme」（第 88/228 行）；**徽章/下载链接不动（未发版，0.2.7 发版时再按版本双轨更新）**。
-   - `release/README.md`：**PL030.5 不改**；当前设置表、版本脚注（第 201/403 行 `V0.2.6`）、`### v0.2.7` 更新日志与 `release/notes/v0.2.7.*` 一并推迟到 0.2.7 发版准备，避免「V0.2.6 脚注 + 0.2.7 行为」矛盾；历史更新日志不重写。
+   - `README.md`：当前功能描述**改写**为固定暗色（中英第 22/26/162/166 行）——中文改「固定暗色玻璃」、英文改「a fixed dark glass look」并融入整段句子（不能只替换短语），删除「跟随系统 / 手动指定」；目录树 `settings.rs` 删「主题 / theme」（第 88/228 行）；**已随 V0.2.7 发版更新徽章与下载链接**。
+   - `release/README.md`：**已随 V0.2.7 发版准备更新**——设置表删除「跟随系统」行、版本脚注改 `V0.2.7`、新增 `### v0.2.7` 更新日志与 `release/notes/v0.2.7.*`；历史更新日志不重写。
    - `CapsuleTODO_plan.md`：第 12 行「深浅色自适应」、第 86 行「深色/浅色跟随系统（prefers-color-scheme）；可手动指定或跟随系统」改固定暗色。
    - `y.problems`：第 257 行**保留原句**「沿 theme 三态先例 FIX013.2」并加注「theme 三态已由 PL030 移除，后续沿设置持久化六点先例（位置/上限/热键/置顶/吸附/语言）」；`z.plan` §四 T30 实施后标「已失效（PL030 删除主题开关）」。
    - `design/README.md`：第 3 行「基准 = 现行 APP（V0.1.1.1）观感 1:1 复刻」加注「主题三态为实验场历史对照，APP 已固定暗色」；第 9–11 行基准配方读数补注「浅色读数仅实验场历史对照，APP 已固定暗色」；第 24 行保留实验场三态；第 49 行落地规则改「落回 `ui/` 只取暗色；实验场保留三态作历史对照」。
-   - **残留扫描（分三层）**：**文件级清单优先，grep 仅作兜底**；grep 默认**大小写敏感**。① **源码清零**——`ui/src/`、`core/src/` 生产代码（`#[cfg(test)]` 与 `ui/tests/` 除外）扫三组：设置命令/字段 `settings_get_theme|settings_set_theme|clamp_theme|is_dark|system_dark|apply_frame_style.*dark|MOCK_THEME|data-theme|theme-switch`（`apply_frame_style.*dark` 为行式匹配，多行调用以 `is_dark`/`system_dark` 为准）；中文文案 `跟随系统|日夜|深浅|浅色|主题双开关|主题持久化|主题切档|主题换色|主题参数|对齐主题|双主题`；英文文案 `Follow system|Theme follows|The theme can|Light / dark|Following system|Manual light or dark`；兜底中文「主题」与小写 `theme`（不命中大写 `ThemeChanged`/`readThemeParams`，`PrefsView` 跨行字段由小写 `theme` 兜底）。**允许保留** `ThemeChanged`、`readThemeParams`、「系统外观变化」；测试文件中的 `theme` 反证字符串（契约断言、旧 config 用例、`theme-fixed.spec.ts`）属预期。② **当前行为描述清零**——`AGENTS.md` 当前行为段（33/61/351/366/373）、`README.md` 当前功能段（22/26/88/162/166/228）、`CapsuleTODO_plan.md`（12/86）用同一清单 + 兜底词扫描零残留。③ **刻意说明/历史排除**——`z.plan`/`x.progress` 的 PL030 方案正文与历史条目、`CapsuleTODO_plan.md` 第 149–151 行 PL030 规划段、`release/README.md` 历史更新日志（161/196/363/398）与当前设置段（54/256）/版本脚注（201/403）待 0.2.7 发版准备（PL030.5 不改）、`release/notes/` 全部历史发布说明、`design/README.md`（3/9–11/24/49 的主题三态说明）、`y.problems`（222/235/257 的历史备注）、`AGENTS.md` 第 384 行（验证纪律）允许保留。已核对 `core/tauri.conf.json`、`core/tauri.dev.conf.json`、`core/tests`、`ui/index.html`、`ui/src/main.ts` 无主题残留，无需新增落点。
+   - **残留扫描（分三层）**：**文件级清单优先，grep 仅作兜底**；grep 默认**大小写敏感**。① **源码清零**——`ui/src/`、`core/src/` 生产代码（`#[cfg(test)]` 与 `ui/tests/` 除外）扫三组：设置命令/字段 `settings_get_theme|settings_set_theme|clamp_theme|is_dark|system_dark|apply_frame_style.*dark|MOCK_THEME|data-theme|theme-switch`（`apply_frame_style.*dark` 为行式匹配，多行调用以 `is_dark`/`system_dark` 为准）；中文文案 `跟随系统|日夜|深浅|浅色|主题双开关|主题持久化|主题切档|主题换色|主题参数|对齐主题|双主题`；英文文案 `Follow system|Theme follows|The theme can|Light / dark|Following system|Manual light or dark`；兜底中文「主题」与小写 `theme`（不命中大写 `ThemeChanged`/`readThemeParams`，`PrefsView` 跨行字段由小写 `theme` 兜底）。**允许保留** `ThemeChanged`、`readThemeParams`、「系统外观变化」；测试文件中的 `theme` 反证字符串（契约断言、旧 config 用例、`theme-fixed.spec.ts`）属预期。② **当前行为描述清零**——`AGENTS.md` 当前行为段（33/61/351/366/373）、`README.md` 当前功能段（22/26/88/162/166/228）、`CapsuleTODO_plan.md`（12/86）用同一清单 + 兜底词扫描零残留。③ **刻意说明/历史排除**——`z.plan`/`x.progress` 的 PL030 方案正文与历史条目、`CapsuleTODO_plan.md` 第 149–151 行 PL030 规划段、`release/README.md` 历史更新日志（161/196/363/398）保留、当前设置段 / 版本脚注 / v0.2.7 更新日志已随 V0.2.7 发版准备更新、`release/notes/` 历史发布说明、`design/README.md`（3/9–11/24/49 的主题三态说明）、`y.problems`（222/235/257 的历史备注）、`AGENTS.md` 第 384 行（验证纪律）允许保留。已核对 `core/tauri.conf.json`、`core/tauri.dev.conf.json`、`core/tests`、`ui/index.html`、`ui/src/main.ts` 无主题残留，无需新增落点。
 
 ### 二、范围与排除
 
 - 覆盖：主题设置 UI、前端主题状态、CSS 双主题令牌、Rust 主题字段/命令/DWM 主题判断、mock/测试/文档/注释。
 - 不覆盖：新增玻璃配方（只固定现有暗色令牌值）、DWM 背板模糊参数、整体布局结构（设置板 7→5 行除外）、数据库 schema、历史审计/发布日志。
-- 验收判据：全应用固定暗色；设置板 5 行无主题项且 300×400 内不溢出；旧 config 带 `theme`（含 `theme: 9` / `theme: "dark"`）可启动且保存后无 theme；系统切浅色后 DWM 仍暗；无 `settings_get_theme` / `settings_set_theme` / `is_dark` / `clamp_theme` / `system_dark` / `apply_frame_style.*dark` 残留；i18n 中英 5 个主题 key 全删；release/README 当前设置表与版本脚注推迟到 0.2.7 发版准备（PL030.5 不改）；源码与当前行为描述无「跟随系统 / 日夜切换 / 深浅主题」注释残留（历史/design 说明除外）。
+- 验收判据：全应用固定暗色；设置板 5 行无主题项且 300×400 内不溢出；旧 config 带 `theme`（含 `theme: 9` / `theme: "dark"`）可启动且保存后无 theme；系统切浅色后 DWM 仍暗；无 `settings_get_theme` / `settings_set_theme` / `is_dark` / `clamp_theme` / `system_dark` / `apply_frame_style.*dark` 残留；i18n 中英 5 个主题 key 全删；release/README 设置表、版本脚注与 v0.2.7 更新日志已同步；源码与当前行为描述无「跟随系统 / 日夜切换 / 深浅主题」注释残留（历史/design 说明除外）。
 
 ### 三、风险
 
@@ -2258,8 +2257,105 @@ A015 **T9–T15/P41–P46**、A016 **T16–T21**、A017 **T22–T32/P47–P48**�
 ### 四、验收
 
 - Rust：旧 config 带 `theme`（`2` / `9` / `"dark"`）正常加载且保存后无 `theme`；`PrefsSnapshot` 无 theme 且契约断言 JSON 不含 `"theme"`；`ThemeChanged` 使用 `_` 且始终重声明暗色；`apply_frame_style` 无 `dark` 参数；无 `system_dark` / `apply_frame_style.*dark` 残留；删 theme/is_dark 旧测试；`cargo fmt` / clippy（默认 + dev-diag）/ test（默认 + dev-diag）/ doc / release check。
-- 前端：设置板 5 行、无 `.theme-switch`、无「跟随系统 / 日夜切换」；无 theme 命令/mock/prop；i18n 中英 5 个主题 key 无残留（`i18n.spec` 断言两字典 `Object.keys` 均不含这 5 个 key；预算测试 `?? ""` 不能作为 key 已删证据）；**新增 `ui/tests/theme-fixed.spec.ts`（或等价静态用例）**：用 `import.meta.glob("../src/styles/glass.css", { query: "?raw", import: "default", eager: true })` 读取，断言 `:root` 含 `--glass-bg: rgba(0, 0, 0, 0.3)` 等固定值，全文无 `prefers-color-scheme` / `data-theme`；`npm test` / `vue-tsc` / `build` / `build:diag` / prettier。
+- 前端：设置板 5 行、无 `.theme-switch`、无「跟随系统 / 日夜切换」；无 theme 命令/mock/prop；i18n 中英 5 个主题 key 无残留（`i18n.spec` 断言两字典 `Object.keys` 均不含这 5 个 key；预算测试 `?? ""` 不能作为 key 已删证据）；**新增 `ui/tests/theme-fixed.spec.ts`（或等价静态用例）**：用 `node:fs` 的 `readFileSync` 读取 `ui/src/styles/glass.css`，断言 `:root` 含 `--glass-bg: rgba(0, 0, 0, 0.3)` 等固定值，全文无 `prefers-color-scheme` / `data-theme`；`npm test` / `vue-tsc` / `build` / `build:diag` / prettier。
 - 文档：`AGENTS.md` / `README.md` / `release/README.md` / `CapsuleTODO_plan.md` / `design/README.md` / `y.problems` / `z.plan` §四全部按第 5 条同步；**按第 5 条三层扫描**：源码生产代码与当前行为描述按具体设置语义清单 + 中文「主题」/小写 `theme` + 英文文案组（`Follow system` / `Theme follows` / `The theme can` / `Light / dark` / `Following system` / `Manual light or dark`）兜底清零（`ThemeChanged` / `readThemeParams` / 「系统外观变化」例外；**大小写敏感**；测试反证字符串除外），刻意说明/历史排除层允许保留。
 - live：若 live 时系统为浅色，验证应用固定暗色玻璃、无浅色闪变；若系统为深色，**不切系统设置**，改以 `ThemeChanged` 代码走查 + 用户日常复核覆盖「系统切浅色仍暗」；开板 DWM 暗色基调；设置板 5 行完整且在 300×400 内不溢出；旧 config 可启动。
 
-> 状态：📋 **已立项（2026-12-08）**，未开工；任务清单见 `x.progress.md` 的 PL030 组。**当前不随本 PL 单独发版**；本批修改版本线为 `0.2.7`。
+> 状态：✅ **已完成（2026-12-08），随 V0.2.7 发布（2026-12-09）**；任务清单见 `x.progress.md` PL030 组（5/5）。
+
+---
+
+## 附录 PATCH006：失焦 15s 自动收板（复刻 CP 口径，2026-12-09 立项）
+
+> 背景：CP（CapsulePulse）已有「板开着 + 窗口失焦持续满 15s ⇒ 自动收起设置板 / 统计板」；CT 当前只有失焦立即摘亚克力，**没有自动收板**。用户 2026-12-09 定案：按 CP 口径复刻该功能；**CT 目标是全部浮板——设置板 / 归档板 / 详情板 / 气泡全文板，失焦满 15s 一起收**。
+> 范围：仅 `ui/App.vue` + 前端测试/文档；**零 Rust、零数据库 schema、零组件 API 改动、零玻璃配方改动**。
+> 发版：已随 **V0.2.7** 发布（2026-12-09，tag `v0.2.7`）；提交按 `V0.2.7.2` 修订号轨道。
+
+### 一、CP 口径（只读调查结论）
+
+- CP `ui/App.vue` 常量 `BOARD_AUTOCLOSE_MS = 15_000`（2026-10-16 由 30s 收紧到 15s；**不是 5s**）。
+- CP `watch([windowFocused, panelVisible, statsOpen], …)`：先清旧计时器；仅当「任一板开着 **且** 窗口失焦」才起 15s 定时；重新聚焦或手动收板即取消；到点后 `panelVisible = false; statsOpen = false`（CP 当时所有板一起收）。
+- CP 的 5s 是提示条自隐 `HINT_HIDE_MS = 5_000`，不是板关闭。
+- CP 同样**不做亚克力常驻**：失焦立即摘 DWM 背板（`syncBoardBackdrop` + `glass_backdrop` 注释「失焦必须传 false，否则退回不透明灰板」）。本 PATCH 只复刻自动收板，不改亚克力。
+
+### 二、CT 映射与范围
+
+- 目标：**所有浮板**——设置板 / 归档板 / 详情板 / 气泡全文板。
+- 现成单一判据：`ui/src/composables/useVeils.ts` 的 `boardOpen` 已在设置 / 归档 / 详情任一开启时为 `true`；气泡全文与详情共用 `DetailOverlay`，由 `closeDetail()` 同时清 `detailTodo` / `detailBubble`。
+- 到点统一收：
+  - `settingsRef.value?.close()`（设置板）；
+  - `archiveRef.value?.close()`（归档板）；
+  - `closeDetail()`（详情板 + 气泡全文板）。
+- 不覆盖：托盘预览/菜单、亚克力常驻、5s 板关闭。
+- 行为：
+  - 任一浮板打开 + 窗口失焦 ⇒ 起 15s 计时；
+  - 15s 内重新聚焦、手动收板、三板互斥切换 ⇒ 清计时；
+  - 满 15s ⇒ 上述三个出口全调；已关的 `close()` / `closeDetail()` 早退，不重复副作用。
+
+### 三、设计与落点
+
+1. **`ui/App.vue`：计时器（唯一代码改动）**
+   - 常量 `const BOARD_AUTOCLOSE_MS = 15_000;`（与 CP 同值）。
+   - `let boardAutocloseTimer: number | undefined;`
+   - 直接复用 `boardOpen`（无需改组件、无需暴露 `isOpen`）：
+     ```ts
+     watch([windowFocused, boardOpen], () => {
+       window.clearTimeout(boardAutocloseTimer);
+       boardAutocloseTimer = undefined;
+       if (windowFocused.value || !boardOpen.value) return;
+       boardAutocloseTimer = window.setTimeout(() => {
+         boardAutocloseTimer = undefined;
+         settingsRef.value?.close();
+         archiveRef.value?.close();
+         closeDetail();
+       }, BOARD_AUTOCLOSE_MS);
+     });
+     ```
+   - `onUnmounted` 清 `boardAutocloseTimer`，并 `boardOpen.value = false`（防卸载后回调碰组件，同时复位 `useVeils` 的模块级状态；PATCH006.10 的卸载断言依赖此复位）。
+   - 计时器只依赖 `windowFocused` + `boardOpen`；**不把 `windowDragging` 纳入**（CP 口径；常规拖拽远小于 15s；若未来出现长拖拽误收，再按「失焦 = 没操作」重评）。
+   - 与 `syncBoardBackdrop` 解耦：失焦仍立即摘亚克力；自动收板是另一个 15s 计时，互不替代。
+
+2. **关闭路径**
+   - 到点统一走现有出口；设置板 close 内部照常 `cancelHotkeyRecord()`、`syncVeils()`；归档 close 照常收板动画/滚动套件；`closeDetail()` 同时清详情与气泡全文。
+   - 手动收板、点板外、三板互斥、切页等导致 `boardOpen` 变化时，watch 自动清计时。
+   - 重新聚焦会清计时，板保持打开（CP 同款：失焦 10s 切回不误收）。
+   - 不新增组件 emit / expose / API；全部复用现有状态与关闭函数。
+
+### 四、测试与验收
+
+- **测试基座（先决）**：**不得复用 `app-focus.spec.ts` 的浮板空 `div` mock**——那些 mock 不调用 `bindOverlayState` / `syncVeils`，`boardOpen` 永远不变，自动收板测试会“全绿但没测到”。`app-autoclose.spec.ts` 必须真实挂载 `SettingsOverlay` / `ArchiveOverlay` / `DetailOverlay`（内部重组件 TodoList / BubblesView / BlockEditor 等可 stub），或使用显式调用 `bindOverlayState` 并暴露 `isOpen` 的等价测试桩；`beforeEach` 令 `isFocusedMock` 返回 `true`，挂载后 flush 并断言 `.glass-card.focused`（`windowFocused` 是内部 ref，不可直接访问）；`beforeEach` / `afterEach` 均显式 `boardOpen.value = false`（`useVeils` 的 `boardOpen` 是模块级状态）。
+- **事件与命令 mock 清单**：mock `listen` 时按事件名保存回调，提供 `emitWindowFocus(boolean)`（`window-focus`）辅助；至少准备 `todo_list` 返回一条 todo（详情板 `items.find` 依赖）、`todo_archive_list` 空数组、`bubble_list` 一条气泡（或 BubblesView 桩直接 emit fake item）、`blocks_list` 空列表、`settings_get_bubble_hotkey` / `settings_get_bubble_max_limit` / `settings_get_max_bubbles` / `settings_get_always_on_top` / `settings_get_snap_to_edge` / `settings_get_language` / `effective_language`、`onCloseRequested` / `isFocused` / `startDragging` 窗口 mock。
+- 新增 `ui/tests/app-autoclose.spec.ts`：
+  - 设置板打开 + `window-focus=false` ⇒ `advanceTimersByTime(14_999)` 板仍开；再 `+1` 后 `.settings-overlay.open` 消失；
+  - 归档板重复同样两段断言，选择器明确 `.archive-overlay.open`；
+  - 详情板打开 + 失焦 ⇒ 15s 后 `.detail-overlay.open` 消失（真实 `DetailOverlay` 的 props 清空 → `close()` → `syncVeils()` 链）；关闭后补 `flushPromises` / `nextTick` 再断言；
+  - **气泡全文板**打开 + 失焦 ⇒ 15s 后关闭；`BubblesView` 在 App 模板中受 `v-if="activeTab === 'bubbles'"` 控制，测试须先切到 Bubbles 页再 emit `open-bubble`；气泡开板是异步链（`watch(props.bubble)` → `loadBubbleBlocks()` → `await blocks_list` → `open()`），测试须 mock `blocks_list` 返回空列表并 `flushPromises`，确认 `boardOpen` 已变为 true 后再失焦；关闭后补 `flushPromises` / `nextTick` 再断言 `.detail-overlay.open` 消失；
+  - 失焦 10s 后 `window-focus=true` ⇒ 前进 20s 板仍开（计时取消）；
+  - 无任何板打开 ⇒ 失焦 20s 不产生关闭动作；
+  - 手动收板用例须先「开板 → 派发 `window-focus=false` 起计时 → 手动 close」再前进 20s，否则没有活动计时器，证明不了取消；
+  - 到点后 `settingsRef/archiveRef` close 与 `closeDetail()` 生效；`onUnmounted` 清计时，并断言卸载后 `boardOpen` 已复位；
+  - 组件测试用 `vi.useFakeTimers()` + `advanceTimersByTimeAsync` / `flushPromises`；打开板会顺带触发 200ms 背板、450ms 详情 settle 等定时器，逐步推进避免把其它定时器/异步链搅乱；不依赖真实等待。
+- 回归：`npm test` / `vue-tsc` / `npm run build` / `npm run build:diag` / prettier / `git diff --check`；Rust 无改动，可选 `cargo test` 兜底。
+- live：
+  1. 开设置板 → 点其它程序失焦 → 约 15s 后设置板自动收起；
+  2. 开归档板 → 失焦 15s 后自动收起；
+  3. 开详情板 → 失焦 15s 后自动收起；
+  4. 开气泡全文板 → 失焦 15s 后自动收起；
+  5. 失焦约 10s 切回 → 板保持、计时取消；
+  6. 板开着手动收板 → 清计时，不误收其它板；
+  7. 仅任一浮板打开 → 均按 15s 收；不只设置/归档。
+- 验收判据：**设置 / 归档 / 详情 / 气泡全文任一打开且失焦满 15s，全部自动关闭**；重新聚焦/手动收板/三板互斥取消计时；亚克力仍按现有「失焦立即摘」不变。
+
+### 五、风险与边界
+
+- **不是 5s**：CP 实际 15s；若用户坚持 5s，需另定，不能与 CP 口径混称。
+- **不是失焦瞬间立即收**：按 CP 是「失焦持续满 15s」；若「只要失去焦点」指立即收，应在开工前改为直接 close / 阈值 0，不与 CP 口径混用。
+- **全部浮板都收**：本版按用户 2026-12-09 澄清，详情板与气泡全文板也收；若未来要保留详情阅读，另立开关。
+- **测试基座陷阱**：`app-focus.spec.ts` 的浮板空 `div` mock 不会驱动 `boardOpen`；新用例必须用真实浮板或显式 `bindOverlayState` 桩，否则测试测不到计时器。
+- **`boardOpen` 模块级状态**：`useVeils` 的 `boardOpen` 跨用例残留；测试 `beforeEach` / `afterEach` 必须复位，卸载开着板的用例尤其要断言复位，避免下一用例提前起表。
+- **`boardOpen` 布尔边界**：同一 tick 内“关旧板 + 开新板”若 `boardOpen` 未经历 false→true，15s 不会重置；正常失焦状态下用户无法操作，基本不可达，记录为 P3 观察项，不为此加状态机。
+- **长拖拽**：按 CP 口径不加 `windowDragging` 守卫；常规拖拽 <15s，若出现长拖拽失焦误收，再评估。
+- **计时器生命周期**：手动收板 / 三板互斥 / 卸载都要清；避免旧计时器收掉后来新开的板。
+- **亚克力不变**：本 PATCH 不尝试「失焦亚克力常驻」；CP 也不支持，强行不摘会灰板。
+
+> 状态：✅ **已完成（2026-12-09），随 V0.2.7 发布**；任务清单见 `x.progress.md` PATCH006 组（20/20）。

@@ -16,13 +16,11 @@ interface Particle {
 
 /**
  * 初始化标题粒子：h1 内须含 .title-canvas 画布；reduced-motion 直接不初始化
- * （回退静态文字）。返回 refresh（主题换色重读参数 + 唤醒重绘）与 destroy
- * （显式清理——调用点在异步上下文时生命周期钩子不生效，Vue 铁律 FIX013.5，
- * 由持有方在顶层 onUnmounted 显式调用；同步上下文调用时仍注册卸载钩子兜底）
+ * （回退静态文字）。返回 destroy（显式清理——调用点在异步上下文时生命周期钩子
+ * 不生效，Vue 铁律 FIX013.5，由持有方在顶层 onUnmounted 显式调用；同步上下文
+ * 调用时仍注册卸载钩子兜底）
  */
-export function initTitleParticles(
-  h1: HTMLElement,
-): { refresh: () => void; destroy: () => void } | null {
+export function initTitleParticles(h1: HTMLElement): { destroy: () => void } | null {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
   const canvas = h1.querySelector<HTMLCanvasElement>(".title-canvas") as HTMLCanvasElement;
   if (!canvas) return null;
@@ -65,7 +63,7 @@ export function initTitleParticles(
   const accent = () =>
     (getComputedStyle(document.documentElement).getPropertyValue("--accent") || "#7c3aed").trim();
 
-  /** 主题参数重读：辉光色/落影取自令牌（build 与换色共用；解析失败回退现值） */
+  /** 玻璃参数重读：辉光色/落影取自令牌（build 共用；解析失败回退现值） */
   function readThemeParams(): void {
     const cs = getComputedStyle(document.documentElement);
     const raw = cs.getPropertyValue("--panel-shadow");
@@ -98,7 +96,7 @@ export function initTitleParticles(
     canvas.style.height = `${ch}px`;
     sCan.width = canvas.width;
     sCan.height = canvas.height;
-    // 落影/辉光参数取自令牌（单一来源，随主题换色自动跟随）；解析失败回退基准值
+    // 落影/辉光参数取自令牌（单一来源，随玻璃令牌自动跟随）；解析失败回退基准值
     readThemeParams();
     // 采样参数取自标题实际样式：加粗/放大自动落到粒子上（用户定案）
     const style = getComputedStyle(h1);
@@ -320,13 +318,6 @@ export function initTitleParticles(
   if (getCurrentInstance()) onUnmounted(destroy); // 仅 setup 同步上下文可注册
 
   return {
-    refresh() {
-      // 主题换色（2026-09-30 资源定案）：只重读辉光/落影参数 + 唤醒单帧重绘新色，
-      // 不再 build 重建——重建会全量重播开场汇聚动画（多层画布模糊 × 百余帧，
-      // 切主题资源峰值主因），粒子几何与主题无关无须重建
-      readThemeParams();
-      wake();
-    },
     destroy,
   };
 }

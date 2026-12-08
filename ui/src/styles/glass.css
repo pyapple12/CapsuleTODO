@@ -1,92 +1,27 @@
 /* ============================================================
-   CapsuleTODO APP 玻璃令牌层（PL008.2 自 design/glass.css 1:1 落位）
-   单一来源 = design/glass.css（基准配方读数见其头部注释）；本文件为
-   APP 侧落位副本——两边同步改（APP 回归期暂以人工对照保证，字段级
-   diff 见 design/README.md 映射表）。
-   相对实验场的差异（仅三处，均为 APP 运行环境必需）：
+   CapsuleTODO APP 玻璃令牌层（PL008.2 自 design/glass.css 落位）
+   APP 固定暗色分支：现行暗色令牌直接落在唯一 :root；design/ 实验场
+   保留三态外观作历史对照，不再 1:1 同步外观；玻璃几何/配方仍以
+   design/glass.css 为参考（基准配方读数见其头部注释，字段级 diff 见
+   design/README.md 映射表）。
+   相对实验场的差异（外观分叉 + 三处 APP 运行环境必需）：
    ① 无 body[data-bg] 演示背景段（APP 无背景图，真窗口恒纯 alpha 透明）
    ② .glass-card 引擎段保留在 APP（App.vue scoped 继续用令牌引用）
-   ③ 浮板黑纱档 --glass-bg-strong（0.25，2026-09-28 用户定案：黑纱替代白纱，深浅
-      主题同值）+ 内容自雾化（Pulse glass.css 同款方法——WebView2 透明窗口下
+   ③ 浮板黑纱档 --glass-bg-strong（0.25，2026-09-28 用户定案：黑纱替代白纱，
+      固定暗色同值）+ 内容自雾化（Pulse glass.css 同款方法——WebView2 透明窗口下
       backdrop-filter 不渲染，改被盖内容自挂 filter: blur，板上黑纱组合出毛玻璃；
       标题与浮板按钮豁免，Pulse topbar 豁免同构）
    ============================================================ */
 
 :root {
-  --accent: #7c3aed;
-  --ink: #1d1d1f;
-  --ink-2: color-mix(in srgb, #1d1d1f 55%, transparent);
-  --font-stack: "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", sans-serif;
-  --glass-bg: rgba(255, 255, 255, 0.3); /* 纱浓度 30%（基准） */
-  --glass-bg-strong: rgba(0, 0, 0, 0.25); /* 浮板黑纱档（用户定案，深浅主题同值，见头部③） */
-  /* PATCH002.67（甲 + 浮板常驻黑纱，2026-10-20 用户定案）：**只暗色生效**，浅色保持原样 */
-  --glass-focus-bg: transparent; /* 整卡聚焦态纱：浅色维持 0%（PATCH002.67 只改暗色） */
-  --panel-veil: transparent; /* 浮板常驻黑纱：浅色不叠 */
-  --glass-stroke: inset 0 0 0 1.5px rgba(255, 255, 255, 0.78);
-  --panel-bg: rgba(255, 255, 255, 0.76); /* 玻璃板深度 ×2（REC 配方推广，前值 0.38） */
-  --panel-stroke: inset 0 0 0 1px rgba(255, 255, 255, 0.65);
-  --panel-shadow: rgba(0, 0, 0, 0.35) 1.7px 1.7px 8px; /* 玻璃板落影（REC 配方推广；模糊须盖过偏移防贴边暗环，实测 2026-09-18） */
-  --text-shadow: none;
-  --glass-highlight:
-    inset 0 1px rgba(255, 255, 255, 0.35), inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
-  --rim-light: inset 0 1.5px 0 rgba(255, 255, 255, 0.9);
-  --shadow-candy: 0 16px 40px rgba(80, 60, 120, 0.25);
-  /* —— 组件令牌（uiverse 五处引入 R001 定值） —— */
-  --focus-blur: 14px; /* 聚焦磨砂近似（真窗口 = DWM Acrylic，本令牌 APP 侧仅 detail 揭示等 CSS 近似处引用） */
-  --radius-board: 8px;
-  --radius-panel: 10px;
-  /* 拖拽行重挂 #board 后的浮起层级：须高于详情板 z3 与三角/浮钮 z4 */
-  --z-drag: 5;
-  --danger: #e5484d;
-  --glider-bg: rgba(124, 58, 237, 0.21); /* 页签滑块（accent 淡染，深度 +50%） */
-  --glider-glow: color-mix(in srgb, var(--accent) 35%, transparent); /* 滑块同色辉光 */
-  --input-focus-ring: var(--accent); /* 输入框聚焦环随主题 accent */
-  --input-focus-glow: color-mix(in srgb, var(--accent) 35%, transparent);
-  /* 勾选框霓虹绿（组件原生暗底，深浅同值不随主题换色） */
-  --check-primary: #00ffaa;
-  --check-primary-dark: #00cc88;
-  --check-box-bg: transparent; /* 常态底（用户定案：去黑底） */
-  --del-hover-glow: color-mix(in srgb, rgb(255, 69, 69) 35%, transparent); /* 删除钮红辉光 */
-  --check-box-bg-checked: rgba(0, 255, 170, 0.1); /* 勾选底 */
-  --rec-frame: var(--panel-bg); /* REC 外框底：已与玻璃板统一 */
-}
-
-/* —— 暗色令牌（跟随系统 + 手动暗色双块，与 design glass.css 同构：设置板主题三态
-   切换时经 :root[data-theme] 接管；未手动指定时随系统深浅） —— */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --accent: #c0b0fd;
-    --ink: #f5f5f7;
-    --ink-2: color-mix(in srgb, #f5f5f7 55%, transparent);
-    --glass-bg: rgba(0, 0, 0, 0.3);
-    --glass-bg-strong: rgba(0, 0, 0, 0.25); /* 浮板黑纱档（用户定案，见头部③） */
-    /* PATCH002.67（甲·CP 方案）：**聚焦态整卡同样是 30% 黑纱**（不再退 0%）+ 浮板常驻黑纱 18% */
-    --glass-focus-bg: var(--glass-bg);
-    --panel-veil: rgba(0, 0, 0, 0.12);
-    --glass-stroke: inset 0 0 0 1.5px rgba(255, 255, 255, 0.28);
-    --panel-bg: rgba(255, 255, 255, 0.14); /* 玻璃板深度 ×2（REC 配方推广，前值 0.07） */
-    --panel-stroke: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-    --panel-shadow: rgba(0, 0, 0, 0.566) 1.7px 1.7px 4px;
-    --text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-    --glass-highlight:
-      inset 0 1px rgba(255, 255, 255, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
-    --rim-light: inset 0 1.5px 0 rgba(255, 255, 255, 0.32);
-    --shadow-candy: 0 16px 40px rgba(0, 0, 0, 0.5);
-    --glider-bg: rgba(192, 176, 253, 0.3); /* 深度 +50% */
-    --rec-frame: var(--panel-bg); /* 已与玻璃板统一 */
-  }
-}
-
-/* 手动指定暗色（设置板日夜开关落位；⚠️ 与上方 @media 块保持一致） */
-:root[data-theme="dark"] {
   --accent: #c0b0fd;
   --ink: #f5f5f7;
   --ink-2: color-mix(in srgb, #f5f5f7 55%, transparent);
-  --glass-bg: rgba(0, 0, 0, 0.3);
-  --glass-bg-strong: rgba(0, 0, 0, 0.25); /* 浮板黑纱档（用户定案，见头部③） */
-  /* PATCH002.67（甲·CP 方案）：与上方 @media 暗色块保持一致 */
-  --glass-focus-bg: var(--glass-bg);
-  --panel-veil: rgba(0, 0, 0, 0.12);
+  --font-stack: "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --glass-bg: rgba(0, 0, 0, 0.3); /* 固定暗色纱 30% */
+  --glass-bg-strong: rgba(0, 0, 0, 0.25); /* 浮板常驻黑纱（固定暗色，见头部③） */
+  --glass-focus-bg: var(--glass-bg); /* 固定暗色：聚焦/失焦同为 30% 黑纱 */
+  --panel-veil: rgba(0, 0, 0, 0.12); /* 浮板常驻黑纱 */
   --glass-stroke: inset 0 0 0 1.5px rgba(255, 255, 255, 0.28);
   --panel-bg: rgba(255, 255, 255, 0.14); /* 玻璃板深度 ×2（REC 配方推广，前值 0.07） */
   --panel-stroke: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
@@ -96,8 +31,24 @@
     inset 0 1px rgba(255, 255, 255, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
   --rim-light: inset 0 1.5px 0 rgba(255, 255, 255, 0.32);
   --shadow-candy: 0 16px 40px rgba(0, 0, 0, 0.5);
-  --glider-bg: rgba(192, 176, 253, 0.3); /* 深度 +50% */
-  --rec-frame: var(--panel-bg); /* 已与玻璃板统一 */
+  /* —— 组件令牌（uiverse 五处引入 R001 定值） —— */
+  --focus-blur: 14px; /* 聚焦磨砂近似（真窗口 = DWM Acrylic，本令牌 APP 侧仅 detail 揭示等 CSS 近似处引用） */
+  --radius-board: 8px;
+  --radius-panel: 10px;
+  /* 拖拽行重挂 #board 后的浮起层级：须高于详情板 z3 与三角/浮钮 z4 */
+  --z-drag: 5;
+  --danger: #e5484d;
+  --glider-bg: rgba(192, 176, 253, 0.3); /* 页签滑块（accent 淡染，深度 +50%） */
+  --glider-glow: color-mix(in srgb, var(--accent) 35%, transparent); /* 滑块同色辉光 */
+  --input-focus-ring: var(--accent); /* 输入框聚焦环随 accent */
+  --input-focus-glow: color-mix(in srgb, var(--accent) 35%, transparent);
+  /* 勾选框霓虹绿（组件原生暗底，固定暗色不换色） */
+  --check-primary: #00ffaa;
+  --check-primary-dark: #00cc88;
+  --check-box-bg: transparent; /* 常态底（用户定案：去黑底） */
+  --del-hover-glow: color-mix(in srgb, rgb(255, 69, 69) 35%, transparent); /* 删除钮红辉光 */
+  --check-box-bg-checked: rgba(0, 255, 170, 0.1); /* 勾选底 */
+  --rec-frame: var(--panel-bg); /* REC 外框底：已与玻璃板统一 */
 }
 
 /* —— 浮板开合·内容自雾化（Pulse glass.css 同款方法，2026-09-28 目验定案）：

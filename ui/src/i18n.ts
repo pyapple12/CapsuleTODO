@@ -31,11 +31,6 @@ export const zhCN = {
 
   "settings.tooltip": "设置",
   "settings.title": "设置",
-  "settings.followSystem": "跟随系统",
-  "settings.followDesc": "开启后主题随系统深浅自动切换",
-  "settings.daynight": "日夜切换",
-  "settings.daynightFollow": "跟随系统当前深浅自动切换",
-  "settings.daynightManual": "手动选择浅色或暗色",
   "settings.alwaysOnTop": "窗口置顶",
   "settings.alwaysOnTopDesc": "关闭后板子允许被其他窗口遮挡",
   "settings.snap": "贴边吸附",
@@ -113,11 +108,6 @@ export const enUS: Record<keyof typeof zhCN, string> = {
 
   "settings.tooltip": "Settings",
   "settings.title": "Settings",
-  "settings.followSystem": "Follow system",
-  "settings.followDesc": "Theme follows system light/dark",
-  "settings.daynight": "Light / dark",
-  "settings.daynightFollow": "Following system light/dark",
-  "settings.daynightManual": "Manual light or dark",
   "settings.alwaysOnTop": "Always on top",
   "settings.alwaysOnTopDesc": "Allow other windows to cover",
   "settings.snap": "Snap to edge",

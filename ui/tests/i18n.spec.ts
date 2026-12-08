@@ -9,6 +9,18 @@ describe("i18n 字典与切换（PL029）", () => {
     expect(Object.keys(enUS).sort()).toEqual(Object.keys(zhCN).sort());
   });
 
+  it("主题设置文案已移除", () => {
+    const removed = [
+      "settings.followSystem",
+      "settings.followDesc",
+      "settings.daynight",
+      "settings.daynightFollow",
+      "settings.daynightManual",
+    ];
+    expect(Object.keys(enUS)).toEqual(expect.not.arrayContaining(removed));
+    expect(Object.keys(zhCN)).toEqual(expect.not.arrayContaining(removed));
+  });
+
   it("t() 按当前语言取值并可插值", () => {
     expect(t("app.tab.todos")).toBe("清单");
     expect(t("bubbles.clearConfirm", { count: 3 })).toBe("确认清空 3 条？");
@@ -41,8 +53,6 @@ describe("i18n 字典与切换（PL029）", () => {
 
   it("英文长文案不超过预算", () => {
     const budgets: Record<string, number> = {
-      "settings.followSystem": 18,
-      "settings.followDesc": 32,
       "settings.alwaysOnTop": 16,
       "settings.alwaysOnTopDesc": 30,
       "settings.snap": 14,

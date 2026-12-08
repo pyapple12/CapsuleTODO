@@ -13,7 +13,7 @@ if (!("ResizeObserver" in globalThis)) {
   (globalThis as unknown as Record<string, unknown>).ResizeObserver = ResizeObserverStub;
 }
 
-// matchMedia：主题三态（跟随系统）查询依赖
+// matchMedia：reduced-motion / 系统外观查询依赖
 if (!window.matchMedia) {
   const stub = (query: string): MediaQueryList =>
     ({

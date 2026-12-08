@@ -75,7 +75,6 @@ describe("App 语言保存/应用两段语义（PL029）", () => {
       if (cmd === "settings_get_always_on_top" || cmd === "settings_get_snap_to_edge") {
         return false;
       }
-      if (cmd === "settings_get_theme") return 0;
       if (cmd === "settings_get_language") return "system";
       if (cmd === "effective_language") return "zh-CN";
       return undefined;
@@ -109,7 +108,6 @@ describe("App 语言保存/应用两段语义（PL029）", () => {
       if (cmd === "settings_get_always_on_top" || cmd === "settings_get_snap_to_edge") {
         return false;
       }
-      if (cmd === "settings_get_theme") return 0;
       return undefined;
     });
     await mountApp();
@@ -138,7 +136,6 @@ describe("App 语言保存/应用两段语义（PL029）", () => {
       if (cmd === "settings_get_always_on_top" || cmd === "settings_get_snap_to_edge") {
         return false;
       }
-      if (cmd === "settings_get_theme") return 0;
       return undefined;
     });
     await mountApp();

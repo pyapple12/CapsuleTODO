@@ -64,7 +64,6 @@ describe("App 拖拽期聚焦态（FIX015.34）", () => {
       if (cmd === "settings_get_always_on_top" || cmd === "settings_get_snap_to_edge") {
         return false;
       }
-      if (cmd === "settings_get_theme") return 0;
       return undefined;
     });
     wrapper = mount(App);

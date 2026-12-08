@@ -55,8 +55,6 @@ const REGISTERED_COMMANDS = [
   "settings_set_always_on_top",
   "settings_get_snap_to_edge",
   "settings_set_snap_to_edge",
-  "settings_get_theme",
-  "settings_set_theme",
   "settings_get_language",
   "settings_set_language",
   "effective_language",
